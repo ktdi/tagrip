@@ -39,6 +39,13 @@ from ..history import (
 from ..metadata import MetadataError, apply_match, lookup_disc
 from ..models import Album, ReleaseMatch, format_duration
 from ..ripper import RipJob
+from ..session import (
+    AudiobookSession,
+    apply_session_to_album,
+    clear_session,
+    load_session,
+    save_session,
+)
 from ..settings import Settings, load_settings, save_settings
 from ..tags import (
     detect_mime,
@@ -134,6 +141,9 @@ class TagRipWindow(Adw.ApplicationWindow):
         self._keep_album_on_load = False
         self._lookup_token = 0
         self._lookup_busy = False
+        self.audiobook_session: AudiobookSession = load_session()
+        self._naming_style = self.audiobook_session.naming_style
+        self._session_hold_clear = False
         self.set_default_size(self.settings.window_width, self.settings.window_height)
         self.connect("close-request", self._on_close)
         self._install_undo_keys()
@@ -145,6 +155,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         toolbar = Adw.ToolbarView()
         self.toast_overlay.set_child(toolbar)
         toolbar.add_top_bar(self._build_header())
+        toolbar.add_top_bar(self._build_session_banner())
 
         self.stack = Gtk.Stack()
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
@@ -165,6 +176,7 @@ class TagRipWindow(Adw.ApplicationWindow):
             ("rip", lambda *_: self.start_rip()),
             ("choose-match", lambda *_: self.show_match_picker()),
             ("look-up-online", lambda *_: self.look_up_online()),
+            ("clear-audiobook-session", lambda *_: self.clear_audiobook_session()),
             ("undo", lambda *_: self.undo()),
             ("redo", lambda *_: self.redo()),
         ):
@@ -215,6 +227,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         app_menu = Gio.Menu()
         app_menu.append("Look up online", "win.look-up-online")
         app_menu.append("Choose release…", "win.choose-match")
+        app_menu.append("Start new book", "win.clear-audiobook-session")
         app_menu.append("Preferences", "app.preferences")
         app_menu.append("About TagRip", "app.about")
         app_menu.append("Quit", "app.quit")
@@ -428,7 +441,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.format_dropdown = Gtk.DropDown.new_from_strings([label for _, label in FORMATS])
         current = next((i for i, (key, _) in enumerate(FORMATS) if key == self.settings.format), 0)
         self.format_dropdown.set_selected(current)
-        self.format_dropdown.connect("notify::selected", lambda *_: self._refresh_preview())
+        self.format_dropdown.connect("notify::selected", lambda *_: self._on_format_changed())
         row.append(self.format_dropdown)
         self.preview_label = Gtk.Label(label="", xalign=0)
         self.preview_label.set_hexpand(True)
@@ -456,7 +469,26 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.progress.set_visible(False)
         bar.append(self.progress)
         self._sync_disc_type_ui()
+        self._update_session_banner()
         return bar
+
+    def _build_session_banner(self) -> Gtk.Widget:
+        banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        banner.add_css_class("session-banner")
+        banner.set_margin_start(12)
+        banner.set_margin_end(12)
+        banner.set_margin_top(6)
+        banner.set_margin_bottom(6)
+        self.session_banner_label = Gtk.Label(label="", xalign=0)
+        self.session_banner_label.set_hexpand(True)
+        self.session_banner_label.set_wrap(True)
+        banner.append(self.session_banner_label)
+        self.session_clear_button = Gtk.Button(label="Start new book")
+        self.session_clear_button.set_action_name("win.clear-audiobook-session")
+        banner.append(self.session_clear_button)
+        self.session_banner = banner
+        banner.set_visible(False)
+        return banner
 
     # ----- album / tracks -----
 
@@ -467,6 +499,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.window_title.set_subtitle("Rip CDs and edit tags")
         self._update_undo_buttons()
         self._update_lookup_buttons()
+        self._update_session_banner()
 
     def _show_editor(self) -> None:
         self.stack.set_visible_child_name("editor")
@@ -532,6 +565,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.album.genre = self.genre_entry.get_text()
         self.album.disc_number = int(self.disc_spin.get_value())
         self.album.disc_total = int(self.disc_total_spin.get_value())
+        self._session_hold_clear = False
         if self.album.album_artist != previous_artist:
             self.album.apply_album_artist_to_tracks(previous_artist)
             self._refresh_rows()
@@ -540,6 +574,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         if self.album.album_artist:
             subtitle = f"{self.album.album_artist} — {subtitle}"
         self.window_title.set_subtitle(subtitle)
+        self._persist_audiobook_session()
         if _args and isinstance(_args[0], Gtk.SpinButton):
             self.commit_edit("Change disc number")
 
@@ -579,6 +614,9 @@ class TagRipWindow(Adw.ApplicationWindow):
         save_settings(self.settings)
         self._sync_disc_type_ui()
         self._refresh_preview()
+        if disc_type == "audiobook":
+            self._persist_audiobook_session()
+        self._update_session_banner()
 
     def _apply_audiobook_defaults(self) -> None:
         notes = []
@@ -605,6 +643,7 @@ class TagRipWindow(Adw.ApplicationWindow):
             self.custom_pattern_row.set_visible(disc_type == "custom")
         if hasattr(self, "audiobook_bar"):
             self.audiobook_bar.set_visible(disc_type == "audiobook")
+        self._update_session_banner()
 
     def _custom_pattern_changed(self, entry: Gtk.Entry) -> None:
         if self._updating:
@@ -613,13 +652,130 @@ class TagRipWindow(Adw.ApplicationWindow):
         save_settings(self.settings)
         self._refresh_preview()
 
-    def _apply_loaded_album(self, album: Album) -> None:
+    def _apply_loaded_album(self, album: Album) -> bool:
+        session_applied = False
         if self._keep_album_on_load:
             album = preserve_album_fields(self.album, album)
             self._keep_album_on_load = False
         if self.settings.disc_type == "audiobook":
             apply_audiobook_album_defaults(album)
+            self.audiobook_session = load_session()
+            if self.audiobook_session.is_active():
+                self._session_hold_clear = False
+                apply_session_to_album(self.audiobook_session, album)
+                session_applied = True
         self.set_album(album)
+        if session_applied:
+            self._restore_session_output()
+            self._persist_audiobook_session()
+        self._update_session_banner()
+        return session_applied
+
+    def _on_format_changed(self) -> None:
+        self._refresh_preview()
+        self._persist_audiobook_session()
+
+    def _current_format(self) -> str:
+        return FORMATS[self.format_dropdown.get_selected()][0]
+
+    def _restore_session_output(self) -> None:
+        fmt = self.audiobook_session.format
+        if not fmt:
+            return
+        index = next((i for i, (key, _) in enumerate(FORMATS) if key == fmt), None)
+        if index is None:
+            return
+        self.format_dropdown.set_selected(index)
+        self.settings.format = fmt
+
+    def _persist_audiobook_session(self) -> None:
+        if self.settings.disc_type != "audiobook":
+            return
+        if self._session_hold_clear:
+            return
+        if self.album.mode == "files":
+            return
+        if not (self.album.album.strip() or self.album.album_artist.strip()):
+            return
+        self.audiobook_session.update_from_album(
+            self.album,
+            format=self._current_format() if hasattr(self, "format_dropdown") else self.settings.format,
+            naming_style=self._naming_style or None,
+        )
+        save_session(self.audiobook_session)
+        self._update_session_banner()
+
+    def _update_session_banner(self) -> None:
+        if not hasattr(self, "session_banner"):
+            return
+        active = self.settings.disc_type == "audiobook" and self.audiobook_session.is_active()
+        self.session_banner.set_visible(active)
+        if not active:
+            return
+        disc_number = None
+        if self.album.tracks and self.album.mode != "files":
+            disc_number = self.album.disc_number or self.audiobook_session.next_disc_number()
+        self.session_banner_label.set_text(self.audiobook_session.banner_text(disc_number))
+        self.session_clear_button.set_label(self.audiobook_session.clear_button_label())
+
+    def clear_audiobook_session(self) -> None:
+        if not self.audiobook_session.is_active():
+            self.toast("No audiobook in progress")
+            return
+        finished = self.audiobook_session.last_disc_ripped()
+        clear_session()
+        self.audiobook_session = AudiobookSession()
+        self._naming_style = ""
+        self._session_hold_clear = True
+        self._update_session_banner()
+        self.toast("Finished this book" if finished else "Started a new book")
+
+    def _offer_finish_book(self) -> None:
+        title = self.audiobook_session.album or "this book"
+        total = self.audiobook_session.disc_total or 1
+        dialog = Adw.AlertDialog(
+            heading="Finish this book?",
+            body=f"Disc {total} of {total} of {title} has been ripped. Clear the saved title and author?",
+        )
+        dialog.add_response("keep", "Keep")
+        dialog.add_response("finish", "Finish book")
+        dialog.set_default_response("finish")
+        dialog.set_close_response("keep")
+
+        def on_response(_dialog, response):
+            if response == "finish":
+                self.clear_audiobook_session()
+
+        dialog.connect("response", on_response)
+        dialog.present(self)
+
+    def _album_after_lookup(self, album: Album) -> Album:
+        if self.settings.disc_type == "audiobook" and self.audiobook_session.is_active():
+            current_disc = self.album.disc_number or self.audiobook_session.next_disc_number()
+            apply_session_to_album(self.audiobook_session, album)
+            album.disc_number = current_disc
+            return album
+        if self._keep_album_on_load:
+            return preserve_album_fields(self.album, album)
+        return album
+
+    def _apply_looked_up_album(self, album: Album) -> None:
+        self.set_album(self._album_after_lookup(album))
+        self._persist_audiobook_session()
+
+    def _record_audiobook_rip(self) -> None:
+        if self.settings.disc_type != "audiobook":
+            return
+        self._persist_audiobook_session()
+        if not self.audiobook_session.is_active():
+            return
+        self.audiobook_session.mark_ripped(self.album.disc_number or 1)
+        save_session(self.audiobook_session)
+        self._update_session_banner()
+        ripped = self.album.disc_number or 1
+        total = self.album.disc_total or self.audiobook_session.disc_total or 1
+        if ripped >= total and self.audiobook_session.last_disc_ripped():
+            self._offer_finish_book()
 
     def _refresh_cover(self) -> None:
         if not self.album.cover_bytes:
@@ -671,6 +827,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         if not before.same_tags(snapshot_album(self.album)):
             self.history.push_edit(before, label)
         self._update_undo_buttons()
+        self._persist_audiobook_session()
 
     def record_action(self, label: str, mutate) -> None:
         self.commit_edit()
@@ -679,6 +836,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         if not before.same_tags(snapshot_album(self.album)):
             self.history.push_edit(before, label)
         self._update_undo_buttons()
+        self._persist_audiobook_session()
 
     def _current_entry_for(self, kind: str, label: str) -> HistoryEntry:
         if kind == "save":
@@ -745,6 +903,8 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.window_title.set_subtitle(subtitle)
         self._show_editor()
         self._update_undo_buttons()
+        self._update_session_banner()
+        self._persist_audiobook_session()
 
     def _update_undo_buttons(self) -> None:
         if not hasattr(self, "undo_button"):
@@ -810,8 +970,10 @@ class TagRipWindow(Adw.ApplicationWindow):
             name_audiobook_tracks(self.album, style)
             self._refresh_rows()
 
+        self._naming_style = style
         label = "Chapter titles" if style == "chapter" else "Disc/track titles"
         self.record_action(label, mutate)
+        self._persist_audiobook_session()
         self.toast(f"Named tracks as {label.lower()}")
 
     def helper_next_disc(self) -> None:
@@ -827,6 +989,7 @@ class TagRipWindow(Adw.ApplicationWindow):
 
         self.record_action("Next disc", mutate)
         self._keep_album_on_load = True
+        self._persist_audiobook_session()
         self.toast("Insert the next disc, then click Load Disc. Album and author will be kept.")
 
     def apply_bulk(self) -> None:
@@ -844,13 +1007,17 @@ class TagRipWindow(Adw.ApplicationWindow):
     def load_fake_disc(self) -> None:
         self._lookup_token += 1
         self._lookup_busy = False
+        self.progress.set_visible(False)
         self.toc = fake_toc()
         self.matches = []
         self.drive = get_drive(fake=True, toc=self.toc)
         keep_fields = self._keep_album_on_load
-        self._apply_loaded_album(self.toc.to_album())
-        self.toast("Loaded demo disc — edit any field, then rip or save")
-        if self.settings.auto_lookup and not keep_fields:
+        session_applied = self._apply_loaded_album(self.toc.to_album())
+        if session_applied:
+            self.toast(self.audiobook_session.banner_text(self.album.disc_number))
+        else:
+            self.toast("Loaded demo disc — edit any field, then rip or save")
+        if self.settings.auto_lookup and not keep_fields and not session_applied:
             self.look_up_online()
 
     def load_disc(self) -> None:
@@ -859,6 +1026,7 @@ class TagRipWindow(Adw.ApplicationWindow):
             return
         self._lookup_token += 1
         self._lookup_busy = False
+        self.progress.set_visible(False)
         self.toast("Reading disc…")
 
         def worker():
@@ -880,12 +1048,14 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.toc = toc
         self.matches = []
         keep_fields = self._keep_album_on_load
-        self._apply_loaded_album(album)
-        if album.source == "CD-Text":
+        session_applied = self._apply_loaded_album(album)
+        if session_applied:
+            self.toast(self.audiobook_session.banner_text(self.album.disc_number))
+        elif album.source == "CD-Text":
             self.toast("Loaded disc from CD-Text")
         else:
             self.toast("Loaded disc. Edit the tags, or click Look up online.")
-        if self.settings.auto_lookup and not keep_fields:
+        if self.settings.auto_lookup and not keep_fields and not session_applied:
             self.look_up_online()
 
     def look_up_online(self) -> None:
@@ -937,9 +1107,9 @@ class TagRipWindow(Adw.ApplicationWindow):
             self.toast("No metadata match — edit the tags yourself.")
             return
         if album is not None:
-            if self._keep_album_on_load:
-                album = preserve_album_fields(self.album, album)
+            album = self._album_after_lookup(album)
             self.set_album(album)
+            self._persist_audiobook_session()
         if len(matches) > 1:
             self.toast(f"Found {len(matches)} matches")
             self.show_match_picker()
@@ -1002,14 +1172,15 @@ class TagRipWindow(Adw.ApplicationWindow):
                 album.album = match.title
                 album.year = match.date
                 album.source = "Demo"
-            self.set_album(album)
+            self.set_album(self._album_after_lookup(album))
+            self._persist_audiobook_session()
             return
         self.toast("Loading release…")
 
         def worker():
             try:
                 album = apply_match(match, self.toc, contact=self.settings.contact_email)
-                GLib.idle_add(self.set_album, album)
+                GLib.idle_add(self._apply_looked_up_album, album)
             except Exception as exc:
                 GLib.idle_add(self.toast, f"Could not load release: {exc}")
 
@@ -1093,6 +1264,7 @@ class TagRipWindow(Adw.ApplicationWindow):
             self._refresh_cover()
 
         self.record_action("Change cover", mutate)
+        self._persist_audiobook_session()
 
     def clear_cover(self) -> None:
         def mutate():
@@ -1100,6 +1272,7 @@ class TagRipWindow(Adw.ApplicationWindow):
             self._refresh_cover()
 
         self.record_action("Remove cover", mutate)
+        self._persist_audiobook_session()
 
     # ----- save / rip -----
 
@@ -1177,6 +1350,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.progress.set_fraction(1)
         self.progress.set_text(f"Wrote {len(result.written)} tracks")
         self.toast(f"Ripped {len(result.written)} tracks")
+        self._record_audiobook_rip()
 
     # ----- preferences -----
 
@@ -1305,4 +1479,5 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.settings.window_width = self.get_width()
         self.settings.window_height = self.get_height()
         save_settings(self.settings)
+        self._persist_audiobook_session()
         return False

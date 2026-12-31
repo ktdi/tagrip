@@ -12,6 +12,8 @@ It is built for Ubuntu 24.04 and Zorin OS 18 (GNOME / Wayland) with GTK 4 and li
 
 ![TagRip after loading a disc with placeholder tags and no online lookup](docs/screenshot-load-offline.png)
 
+![TagRip continuing an audiobook on disc 2 with the saved title and author](docs/screenshot-audiobook-continue.png)
+
 ## Features
 
 - Detect the audio CD, read the TOC and any CD-Text, and show the track list immediately
@@ -35,6 +37,10 @@ It is built for Ubuntu 24.04 and Zorin OS 18 (GNOME / Wayland) with GTK 4 and li
   - Music album writes `{albumartist}/{album}/{track:02} - {title}`
   - Audiobook writes `{albumartist}/{album}/Disc {disc}/{disc}-{track:02} - {title}`, defaults genre to Audiobook, and suggests Opus at 48 kbps
   - Audiobook helpers name tracks `Disc 1 Track 01` or `Chapter 01`, and **Next disc** bumps the disc number while keeping album and author
+  - In Audiobook mode, TagRip keeps an in-progress book: title, author, genre, year, cover, total discs, narrator, format, and track-naming style
+  - Loading the next CD restores those fields and advances to the next disc that has not been ripped yet
+  - The session is stored in `~/.config/tagrip` so it survives closing the app between discs
+  - A banner such as `Continuing: Defying Jihad, disc 2 of 8` offers **Start new book** or **Finish book**
   - Custom reveals the raw filename pattern field
 - Configurable output folder, remembered between sessions
 - Optional CLI: `tagrip lookup`, `tagrip rip`, `tagrip tag`
@@ -85,7 +91,7 @@ python3 -m tagrip --fake-disc
 5. Use the helper buttons for Title Case, swapping artist and title, or copying the album artist.
 6. Undo a mistaken edit with the header-bar undo button or **Ctrl+Z**. Redo with **Ctrl+Shift+Z**.
 7. Choose **Music album**, **Audiobook**, or **Custom** at the bottom of the window. The output path preview updates immediately.
-8. For an audiobook, use **Disc/track titles** or **Chapter titles**, then **Next disc** before loading the following CD.
+8. For an audiobook, enter the title and author, set the total disc count, and rip disc 1. Swap in the next CD and click **Load Disc**. TagRip restores the saved title and author and sets the disc number to the next disc that has not been ripped. Use **Start new book** on the banner to clear the session, or **Finish book** after the last disc.
 9. Choose FLAC, MP3, Ogg Vorbis, or Opus, then click **Rip**. Cancel stops the current job.
 10. To fix tags later, **Open → Open folder…**, edit, then **Save Tags**. If the save was wrong, undo writes the previous tags and cover art back to the files.
 
@@ -103,7 +109,7 @@ Audiobook output pattern:
 
 Custom mode uses the filename pattern you type. Other tokens: `{artist}`, `{album}`, `{title}`, `{track}`, `{year}`, `{genre}`, `{disc}`, `{tracktotal}`.
 
-Preferences (output folder, default disc type, custom pattern, format, device, contact email, automatic lookup) are stored in `~/.config/tagrip/settings.json`. Automatic lookup is off unless you turn it on.
+Preferences (output folder, default disc type, custom pattern, format, device, contact email, automatic lookup) are stored in `~/.config/tagrip/settings.json`. Automatic lookup is off unless you turn it on. An audiobook in progress is stored in `~/.config/tagrip/audiobook-session.json`.
 
 MusicBrainz and GnuDB ask clients to identify themselves. Set a contact email in Preferences if you use lookup often. Lookup requests use short network timeouts and run in the background.
 
@@ -128,7 +134,7 @@ The drive layer is mockable, so tests do not need a CD:
 python3 -m pytest
 ```
 
-Tests cover disc ID calculation, CD-Text parsing, filename patterns, disc-type modes, metadata parsing, tag writing for FLAC/MP3/Ogg/Opus, settings, undo/redo history, reverting a save on sample FLAC and MP3 files, CLI load without network lookup, and a fake-disc rip that writes tagged files.
+Tests cover disc ID calculation, CD-Text parsing, filename patterns, disc-type modes, audiobook session save/restore, auto-advance, and clear, metadata parsing, tag writing for FLAC/MP3/Ogg/Opus, settings, undo/redo history, reverting a save on sample FLAC and MP3 files, CLI load without network lookup, and a fake-disc rip that writes tagged files.
 
 ## Project layout
 
@@ -138,6 +144,7 @@ tagrip/gui/       GTK 4 / libadwaita window
 tagrip/disc.py    real and mock CD drives
 tagrip/tags.py    Vorbis comments, ID3v2, cover art
 tagrip/history.py undo/redo snapshots for edits and saves
+tagrip/session.py persisted audiobook-in-progress session
 tests/            unit tests with fixtures
 scripts/install.sh
 ```

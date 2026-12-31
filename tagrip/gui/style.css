@@ -49,3 +49,12 @@
 .disc-type-bar button {
   min-width: 7.5em;
 }
+
+.session-banner {
+  background: alpha(@accent_bg_color, 0.16);
+  border-radius: 10px;
+}
+
+.session-banner label {
+  font-weight: 600;
+}
