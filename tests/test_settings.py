@@ -24,8 +24,17 @@ def test_load_missing_settings_returns_defaults(tmp_path: Path):
     loaded = load_settings(tmp_path / "missing.json")
     assert loaded.format == "flac"
     assert loaded.disc_type == "music"
+    assert loaded.auto_lookup is False
     assert "{albumartist}" in loaded.filename_pattern
     assert loaded.resolved_output_dir().name == "Music"
+
+
+def test_auto_lookup_roundtrip(tmp_path: Path):
+    path = tmp_path / "settings.json"
+    settings = Settings(output_dir=str(tmp_path / "Music"), auto_lookup=True)
+    save_settings(settings, path)
+    loaded = load_settings(path)
+    assert loaded.auto_lookup is True
 
 
 def test_disc_type_roundtrip(tmp_path: Path):

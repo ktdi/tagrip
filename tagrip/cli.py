@@ -22,13 +22,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fake-disc", action="store_true", help="Use the built-in demo disc")
     sub = parser.add_subparsers(dest="command")
 
-    lookup = sub.add_parser("lookup", help="Read the disc TOC and look up metadata")
+    lookup = sub.add_parser("lookup", help="Read the disc TOC and CD-Text; add --online to search metadata")
     lookup.add_argument("--device", default="")
+    lookup.add_argument("--online", action="store_true", help="Look up MusicBrainz / GnuDB metadata")
 
-    rip = sub.add_parser("rip", help="Rip the disc using looked-up or demo metadata")
+    rip = sub.add_parser("rip", help="Rip the disc using TOC/CD-Text tags unless --lookup is given")
     rip.add_argument("--device", default="")
     rip.add_argument("--format", choices=["flac", "mp3", "ogg", "opus"], default="")
     rip.add_argument("--output", default="")
+    rip.add_argument("--lookup", action="store_true", help="Look up metadata online before ripping")
 
     tag = sub.add_parser("tag", help="Re-save tags in a folder of audio files")
     tag.add_argument("folder")
@@ -57,22 +59,36 @@ def main(argv: list[str] | None = None) -> int:
     return 1
 
 
-def cmd_lookup(args, settings) -> int:
-    if args.fake_disc:
-        toc = fake_toc()
-        album = fake_album()
-        print(f"Disc ID: {toc.disc_id}")
-        print(f"{album.album_artist} — {album.album}")
-        for track in album.tracks:
-            print(f"  {track.number:02d}  {track.title}")
-        return 0
-    drive = get_drive(False)
-    device = args.device or default_device(settings.device)
-    toc = drive.read_toc(device)
+def _print_toc(toc, album) -> None:
     print(f"Device: {toc.device}")
     print(f"Tracks: {toc.track_count}")
     print(f"MusicBrainz disc ID: {toc.disc_id}")
     print(f"FreeDB ID: {toc.freedb_id}")
+    if album.album or album.album_artist:
+        print(f"{album.album_artist or 'Unknown artist'} — {album.album or 'Unknown album'}")
+    for track in album.tracks:
+        print(f"  {track.number:02d}  {track.title}")
+
+
+def cmd_lookup(args, settings) -> int:
+    if args.fake_disc:
+        toc = fake_toc()
+        album = fake_album() if args.online else toc.to_album()
+        print(f"Disc ID: {toc.disc_id}")
+        if args.online:
+            print(f"{album.album_artist} — {album.album}")
+            for track in album.tracks:
+                print(f"  {track.number:02d}  {track.title}")
+        else:
+            _print_toc(toc, album)
+        return 0
+    drive = get_drive(False)
+    device = args.device or default_device(settings.device)
+    toc = drive.read_toc(device)
+    album = toc.to_album()
+    _print_toc(toc, album)
+    if not args.online:
+        return 0
     matches = lookup_disc(toc, contact=settings.contact_email)
     if not matches:
         print("No metadata matches.")
@@ -87,16 +103,21 @@ def cmd_rip(args, settings) -> int:
         settings.format = args.format
     if args.output:
         settings.output_dir = args.output
+    want_lookup = bool(args.lookup or settings.auto_lookup)
     if args.fake_disc:
         drive = get_drive(True)
-        album = fake_album()
+        toc = fake_toc()
+        album = fake_album() if want_lookup else toc.to_album()
         device = drive.list_devices()[0]
     else:
         drive = get_drive(False)
         device = args.device or default_device(settings.device)
         toc = drive.read_toc(device)
-        matches = lookup_disc(toc, contact=settings.contact_email)
-        album = apply_match(matches[0], toc, contact=settings.contact_email) if matches else toc.to_album()
+        album = toc.to_album()
+        if want_lookup:
+            matches = lookup_disc(toc, contact=settings.contact_email)
+            if matches:
+                album = apply_match(matches[0], toc, contact=settings.contact_email)
     job = RipJob(drive, album, settings, device)
 
     def progress(index, total, frac, message):

@@ -132,6 +132,8 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.history = EditHistory()
         self._edit_baseline = None
         self._keep_album_on_load = False
+        self._lookup_token = 0
+        self._lookup_busy = False
         self.set_default_size(self.settings.window_width, self.settings.window_height)
         self.connect("close-request", self._on_close)
         self._install_undo_keys()
@@ -162,6 +164,7 @@ class TagRipWindow(Adw.ApplicationWindow):
             ("save-tags", lambda *_: self.save_tags()),
             ("rip", lambda *_: self.start_rip()),
             ("choose-match", lambda *_: self.show_match_picker()),
+            ("look-up-online", lambda *_: self.look_up_online()),
             ("undo", lambda *_: self.undo()),
             ("redo", lambda *_: self.redo()),
         ):
@@ -210,6 +213,7 @@ class TagRipWindow(Adw.ApplicationWindow):
 
         menu_btn = Gtk.MenuButton(icon_name="open-menu-symbolic")
         app_menu = Gio.Menu()
+        app_menu.append("Look up online", "win.look-up-online")
         app_menu.append("Choose release…", "win.choose-match")
         app_menu.append("Preferences", "app.preferences")
         app_menu.append("About TagRip", "app.about")
@@ -222,7 +226,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         page = Adw.StatusPage(
             icon_name="media-optical-symbolic",
             title="Insert an audio CD",
-            description="Load a disc to look up album details, then edit tags before you rip. You can also open files you already ripped.",
+            description="Load a disc to read the track list, then edit tags before you rip. Online lookup is optional. You can also open files you already ripped.",
         )
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         box.set_halign(Gtk.Align.CENTER)
@@ -290,9 +294,16 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.source_label.add_css_class("mono")
         panel.append(self.source_label)
 
+        lookup_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.lookup_button = Gtk.Button(label="Look up online")
+        self.lookup_button.set_action_name("win.look-up-online")
+        self.lookup_button.set_hexpand(True)
+        lookup_row.append(self.lookup_button)
         self.match_button = Gtk.Button(label="Choose release…")
         self.match_button.set_action_name("win.choose-match")
-        panel.append(self.match_button)
+        self.match_button.set_hexpand(True)
+        lookup_row.append(self.match_button)
+        panel.append(lookup_row)
 
         hint = Gtk.Label(
             label="Album fields apply to every track when you rip or save tags.",
@@ -455,6 +466,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.rip_button.set_sensitive(False)
         self.window_title.set_subtitle("Rip CDs and edit tags")
         self._update_undo_buttons()
+        self._update_lookup_buttons()
 
     def _show_editor(self) -> None:
         self.stack.set_visible_child_name("editor")
@@ -464,6 +476,14 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.rip_button.set_visible(not files_mode)
         self.save_button.set_visible(files_mode)
         self._update_undo_buttons()
+        self._update_lookup_buttons()
+
+    def _update_lookup_buttons(self) -> None:
+        if not hasattr(self, "lookup_button"):
+            return
+        can_lookup = bool(self.toc) and self.album.mode != "files" and not self._lookup_busy
+        self.lookup_button.set_sensitive(can_lookup)
+        self.match_button.set_sensitive(bool(self.matches) and not self._lookup_busy)
 
     def set_album(self, album: Album) -> None:
         self.history.clear()
@@ -822,16 +842,23 @@ class TagRipWindow(Adw.ApplicationWindow):
     # ----- loading -----
 
     def load_fake_disc(self) -> None:
+        self._lookup_token += 1
+        self._lookup_busy = False
         self.toc = fake_toc()
-        self.matches = fake_matches()
+        self.matches = []
         self.drive = get_drive(fake=True, toc=self.toc)
-        self._apply_loaded_album(fake_album())
+        keep_fields = self._keep_album_on_load
+        self._apply_loaded_album(self.toc.to_album())
         self.toast("Loaded demo disc — edit any field, then rip or save")
+        if self.settings.auto_lookup and not keep_fields:
+            self.look_up_online()
 
     def load_disc(self) -> None:
         if self.fake_disc:
             self.load_fake_disc()
             return
+        self._lookup_token += 1
+        self._lookup_busy = False
         self.toast("Reading disc…")
 
         def worker():
@@ -839,20 +866,8 @@ class TagRipWindow(Adw.ApplicationWindow):
                 device = default_device(self.settings.device)
                 drive = get_drive(False)
                 toc = drive.read_toc(device)
-                matches = []
-                lookup_error = ""
-                try:
-                    matches = lookup_disc(toc, contact=self.settings.contact_email)
-                except MetadataError as exc:
-                    lookup_error = str(exc)
                 album = toc.to_album()
-                if matches:
-                    try:
-                        album = apply_match(matches[0], toc, contact=self.settings.contact_email)
-                    except Exception as exc:
-                        lookup_error = str(exc)
-                        album = toc.to_album()
-                GLib.idle_add(self._disc_loaded, drive, toc, matches, album, lookup_error)
+                GLib.idle_add(self._disc_loaded, drive, toc, album)
             except DriveError as exc:
                 GLib.idle_add(self._load_failed, str(exc))
             except Exception as exc:
@@ -860,20 +875,77 @@ class TagRipWindow(Adw.ApplicationWindow):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _disc_loaded(self, drive, toc, matches, album, lookup_error) -> None:
+    def _disc_loaded(self, drive, toc, album) -> None:
         self.drive = drive
         self.toc = toc
-        self.matches = matches
+        self.matches = []
+        keep_fields = self._keep_album_on_load
         self._apply_loaded_album(album)
-        if lookup_error:
-            self.toast(f"Loaded disc, metadata lookup failed: {lookup_error}")
-        elif not matches:
-            self.toast("Loaded disc. No metadata match — edit the tags yourself.")
-        elif len(matches) > 1:
+        if album.source == "CD-Text":
+            self.toast("Loaded disc from CD-Text")
+        else:
+            self.toast("Loaded disc. Edit the tags, or click Look up online.")
+        if self.settings.auto_lookup and not keep_fields:
+            self.look_up_online()
+
+    def look_up_online(self) -> None:
+        if self.album.mode == "files":
+            self.toast("Online lookup is for audio CDs")
+            return
+        if self.toc is None:
+            self.toast("Load a disc first")
+            return
+        if self._lookup_busy:
+            self.toast("Lookup already running")
+            return
+        self._lookup_busy = True
+        self._lookup_token += 1
+        token = self._lookup_token
+        self._update_lookup_buttons()
+        self.toast("Looking up metadata…")
+
+        def worker():
+            matches = []
+            album = None
+            error = ""
+            try:
+                if self.fake_disc:
+                    matches = fake_matches()
+                    album = fake_album()
+                else:
+                    matches = lookup_disc(self.toc, contact=self.settings.contact_email)
+                    if matches:
+                        album = apply_match(matches[0], self.toc, contact=self.settings.contact_email)
+            except MetadataError as exc:
+                error = str(exc)
+            except Exception as exc:
+                error = str(exc)
+            GLib.idle_add(self._lookup_finished, token, matches, album, error)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _lookup_finished(self, token, matches, album, error) -> None:
+        if token != self._lookup_token:
+            return
+        self._lookup_busy = False
+        self.matches = matches or []
+        self._update_lookup_buttons()
+        if error:
+            self.toast(f"Online lookup failed: {error}")
+            return
+        if not matches:
+            self.toast("No metadata match — edit the tags yourself.")
+            return
+        if album is not None:
+            if self._keep_album_on_load:
+                album = preserve_album_fields(self.album, album)
+            self.set_album(album)
+        if len(matches) > 1:
             self.toast(f"Found {len(matches)} matches")
             self.show_match_picker()
         else:
-            self.toast(f"Loaded {album.album or 'disc'}")
+            title = album.album if album is not None else matches[0].title
+            self.toast(f"Loaded {title or 'release'}")
 
     def _load_failed(self, message: str) -> None:
         self.toast(message)
@@ -1151,6 +1223,9 @@ class TagRipWindow(Adw.ApplicationWindow):
         email_row = Adw.EntryRow(title="Contact email for metadata services")
         email_row.set_text(self.settings.contact_email)
         device_group.add(email_row)
+        auto_lookup = Adw.SwitchRow(title="Look up metadata automatically when loading a disc")
+        auto_lookup.set_active(self.settings.auto_lookup)
+        device_group.add(auto_lookup)
         page.add(device_group)
 
         quality = Adw.PreferencesGroup(title="Encoding")
@@ -1183,6 +1258,7 @@ class TagRipWindow(Adw.ApplicationWindow):
             self.settings.eject_after_rip = eject.get_active()
             self.settings.device = device_row.get_text().strip()
             self.settings.contact_email = email_row.get_text().strip() or "tagrip@localhost"
+            self.settings.auto_lookup = auto_lookup.get_active()
             self.settings.flac_compression = int(flac_row.get_value())
             self.settings.mp3_quality = int(mp3_row.get_value())
             self.settings.vorbis_quality = int(vorbis_row.get_value())

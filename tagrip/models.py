@@ -80,6 +80,10 @@ class DiscTOC:
     disc_id: str
     freedb_id: str
     toc_string: str
+    cdtext_album: str = ""
+    cdtext_artist: str = ""
+    cdtext_titles: list[str] = field(default_factory=list)
+    cdtext_artists: list[str] = field(default_factory=list)
 
     @property
     def track_count(self) -> int:
@@ -90,21 +94,42 @@ class DiscTOC:
             return 0.0
         return sectors_to_seconds(self.leadout - self.offsets[0])
 
+    def has_cdtext(self) -> bool:
+        return bool(
+            self.cdtext_album
+            or self.cdtext_artist
+            or any(self.cdtext_titles)
+            or any(self.cdtext_artists)
+        )
+
     def to_album(self) -> Album:
         tracks = []
         for index, offset in enumerate(self.offsets):
             number = self.first_track + index
             length = self.lengths[index] if index < len(self.lengths) else 0
+            title = ""
+            artist = ""
+            if index < len(self.cdtext_titles):
+                title = self.cdtext_titles[index]
+            if index < len(self.cdtext_artists):
+                artist = self.cdtext_artists[index]
             tracks.append(
                 Track(
                     number=number,
-                    title=f"Track {number:02d}",
+                    title=title or f"Track {number:02d}",
+                    artist=artist or self.cdtext_artist,
                     duration_seconds=sectors_to_seconds(length),
                     offset=offset,
                     length_sectors=length,
                 )
             )
-        return Album(tracks=tracks, source="disc")
+        source = "CD-Text" if self.has_cdtext() else "disc"
+        return Album(
+            album=self.cdtext_album,
+            album_artist=self.cdtext_artist,
+            tracks=tracks,
+            source=source,
+        )
 
 
 @dataclass

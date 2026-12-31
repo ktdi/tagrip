@@ -37,6 +37,7 @@ class Settings:
     opus_bitrate: int = 160
     device: str = ""
     contact_email: str = "tagrip@localhost"
+    auto_lookup: bool = False
     eject_after_rip: bool = False
     overwrite: bool = False
     window_width: int = 1120
