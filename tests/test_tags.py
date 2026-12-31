@@ -105,3 +105,27 @@ def test_fake_rip_writes_tagged_flac(tmp_path: Path):
     assert read_album.album == "Harbor Lights"
     assert read_track.title == "Low Tide Radio"
     assert read_album.cover_bytes
+
+
+def test_fake_rip_audiobook_uses_disc_folder(tmp_path: Path):
+    album = fake_album()
+    album.genre = "Audiobook"
+    album.disc_number = 2
+    album.tracks[0].title = "Disc 2 Track 01"
+    for track in album.tracks:
+        track.selected = track.number == 1
+    toc = fake_toc()
+    drive = MockDrive(toc, rip_seconds=0.05)
+    settings = Settings(
+        output_dir=str(tmp_path),
+        disc_type="audiobook",
+        format="flac",
+        overwrite=True,
+    )
+    job = RipJob(drive, album, settings, toc.device, fmt="flac")
+    result = job.run()
+    assert not result.error, result.error
+    written = result.written[0]
+    assert written.exists()
+    assert written.parent.name == "Disc 2"
+    assert written.name.startswith("2-01 - ")

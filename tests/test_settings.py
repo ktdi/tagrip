@@ -1,5 +1,7 @@
+import json
 from pathlib import Path
 
+from tagrip.filenames import AUDIOBOOK_PATTERN, MUSIC_PATTERN
 from tagrip.settings import Settings, load_settings, save_settings
 
 
@@ -21,5 +23,37 @@ def test_settings_roundtrip(tmp_path: Path):
 def test_load_missing_settings_returns_defaults(tmp_path: Path):
     loaded = load_settings(tmp_path / "missing.json")
     assert loaded.format == "flac"
+    assert loaded.disc_type == "music"
     assert "{albumartist}" in loaded.filename_pattern
     assert loaded.resolved_output_dir().name == "Music"
+
+
+def test_disc_type_roundtrip(tmp_path: Path):
+    path = tmp_path / "settings.json"
+    settings = Settings(output_dir=str(tmp_path / "Music"), disc_type="audiobook")
+    save_settings(settings, path)
+    loaded = load_settings(path)
+    assert loaded.disc_type == "audiobook"
+    assert loaded.effective_pattern() == AUDIOBOOK_PATTERN
+
+
+def test_legacy_custom_pattern_becomes_custom_mode(tmp_path: Path):
+    path = tmp_path / "settings.json"
+    path.write_text(
+        json.dumps({"output_dir": str(tmp_path / "Music"), "filename_pattern": "{artist}/{title}"}),
+        encoding="utf-8",
+    )
+    loaded = load_settings(path)
+    assert loaded.disc_type == "custom"
+    assert loaded.effective_pattern() == "{artist}/{title}"
+
+
+def test_legacy_default_pattern_stays_music(tmp_path: Path):
+    path = tmp_path / "settings.json"
+    path.write_text(
+        json.dumps({"output_dir": str(tmp_path / "Music"), "filename_pattern": MUSIC_PATTERN}),
+        encoding="utf-8",
+    )
+    loaded = load_settings(path)
+    assert loaded.disc_type == "music"
+    assert loaded.effective_pattern() == MUSIC_PATTERN

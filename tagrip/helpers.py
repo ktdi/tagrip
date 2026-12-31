@@ -140,6 +140,56 @@ def guess_from_filename(path: Path) -> tuple[int | None, str, str]:
     return number, rest.replace("_", " ").strip(), ""
 
 
+SPEECH_OPUS_BITRATE = 48
+
+
+def name_audiobook_tracks(album: Album, style: str = "disc") -> None:
+    """Fill track titles with Disc N Track NN or Chapter NN."""
+    for index, track in enumerate(album.tracks, start=1):
+        number = track.number or index
+        if style == "chapter":
+            track.title = f"Chapter {number:02d}"
+        else:
+            track.title = f"Disc {album.disc_number or 1} Track {number:02d}"
+
+
+def apply_audiobook_album_defaults(album: Album) -> bool:
+    """Set genre to Audiobook when it is empty. Returns True if the album changed."""
+    if album.genre:
+        return False
+    album.genre = "Audiobook"
+    return True
+
+
+def apply_audiobook_output_defaults(settings) -> bool:
+    """Suggest Opus at a speech-friendly bitrate. Returns True if settings changed."""
+    changed = False
+    if settings.format == "flac":
+        settings.format = "opus"
+        changed = True
+    if settings.opus_bitrate >= 160:
+        settings.opus_bitrate = SPEECH_OPUS_BITRATE
+        changed = True
+    return changed
+
+
+def preserve_album_fields(previous: Album, loaded: Album) -> Album:
+    """Keep album identity when loading the next disc of a multi-disc set."""
+    loaded.album = previous.album or loaded.album
+    loaded.album_artist = previous.album_artist or loaded.album_artist
+    loaded.year = previous.year or loaded.year
+    loaded.genre = previous.genre or loaded.genre
+    loaded.disc_number = previous.disc_number or loaded.disc_number or 1
+    loaded.disc_total = max(previous.disc_total or 1, loaded.disc_number)
+    if previous.cover_bytes:
+        loaded.cover_bytes = previous.cover_bytes
+        loaded.cover_mime = previous.cover_mime
+    if loaded.album_artist:
+        for track in loaded.tracks:
+            track.artist = loaded.album_artist
+    return loaded
+
+
 def apply_filename_guesses(album: Album) -> None:
     for track in album.tracks:
         if not track.path:

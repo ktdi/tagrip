@@ -45,3 +45,7 @@
 .bottom-bar {
   padding: 8px 12px;
 }
+
+.disc-type-bar button {
+  min-width: 7.5em;
+}

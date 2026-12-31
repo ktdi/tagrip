@@ -8,6 +8,8 @@ It is built for Ubuntu 24.04 and Zorin OS 18 (GNOME / Wayland) with GTK 4 and li
 
 ![TagRip header with Undo and Redo controls](docs/screenshot-undo.png)
 
+![TagRip Audiobook disc type with Disc folder path preview](docs/screenshot-disc-type.png)
+
 ## Features
 
 - Detect the audio CD, read the TOC, and compute MusicBrainz and FreeDB disc IDs
@@ -25,7 +27,12 @@ It is built for Ubuntu 24.04 and Zorin OS 18 (GNOME / Wayland) with GTK 4 and li
 - Edit tags **before** ripping, or open a folder of already-ripped files and save tags later
 - After **Save Tags**, undo restores the previous file tags, including cover art; a short save history is kept for the session
 - Writes Vorbis comments, ID3v2.3, and embedded cover art
-- Configurable output folder and filename pattern, remembered between sessions
+- Disc type control: **Music album**, **Audiobook**, or **Custom**, remembered between sessions
+  - Music album writes `{albumartist}/{album}/{track:02} - {title}`
+  - Audiobook writes `{albumartist}/{album}/Disc {disc}/{disc}-{track:02} - {title}`, defaults genre to Audiobook, and suggests Opus at 48 kbps
+  - Audiobook helpers name tracks `Disc 1 Track 01` or `Chapter 01`, and **Next disc** bumps the disc number while keeping album and author
+  - Custom reveals the raw filename pattern field
+- Configurable output folder, remembered between sessions
 - Optional CLI: `tagrip lookup`, `tagrip rip`, `tagrip tag`
 
 ## Install on Ubuntu / Zorin
@@ -73,18 +80,26 @@ python3 -m tagrip --fake-disc
 4. Click a track title or artist to edit it. Check tracks and use **Set selected** to change several at once.
 5. Use the helper buttons for Title Case, swapping artist and title, or copying the album artist.
 6. Undo a mistaken edit with the header-bar undo button or **Ctrl+Z**. Redo with **Ctrl+Shift+Z**.
-7. Choose FLAC, MP3, Ogg Vorbis, or Opus, then click **Rip**. Cancel stops the current job.
-8. To fix tags later, **Open → Open folder…**, edit, then **Save Tags**. If the save was wrong, undo writes the previous tags and cover art back to the files.
+7. Choose **Music album**, **Audiobook**, or **Custom** at the bottom of the window. The output path preview updates immediately.
+8. For an audiobook, use **Disc/track titles** or **Chapter titles**, then **Next disc** before loading the following CD.
+9. Choose FLAC, MP3, Ogg Vorbis, or Opus, then click **Rip**. Cancel stops the current job.
+10. To fix tags later, **Open → Open folder…**, edit, then **Save Tags**. If the save was wrong, undo writes the previous tags and cover art back to the files.
 
-Default output pattern:
+Music album output pattern:
 
 ```text
 {albumartist}/{album}/{track:02} - {title}
 ```
 
-Other tokens: `{artist}`, `{album}`, `{title}`, `{track}`, `{year}`, `{genre}`, `{disc}`, `{tracktotal}`.
+Audiobook output pattern:
 
-Preferences (output folder, pattern, format, device, contact email) are stored in `~/.config/tagrip/settings.json`.
+```text
+{albumartist}/{album}/Disc {disc}/{disc}-{track:02} - {title}
+```
+
+Custom mode uses the filename pattern you type. Other tokens: `{artist}`, `{album}`, `{title}`, `{track}`, `{year}`, `{genre}`, `{disc}`, `{tracktotal}`.
+
+Preferences (output folder, default disc type, custom pattern, format, device, contact email) are stored in `~/.config/tagrip/settings.json`.
 
 MusicBrainz and GnuDB ask clients to identify themselves. Set a contact email in Preferences if you use lookup often.
 
@@ -105,7 +120,7 @@ The drive layer is mockable, so tests do not need a CD:
 python3 -m pytest
 ```
 
-Tests cover disc ID calculation, filename patterns, metadata parsing, tag writing for FLAC/MP3/Ogg/Opus, settings, undo/redo history, reverting a save on sample FLAC and MP3 files, and a fake-disc rip that writes tagged files.
+Tests cover disc ID calculation, filename patterns, disc-type modes, metadata parsing, tag writing for FLAC/MP3/Ogg/Opus, settings, undo/redo history, reverting a save on sample FLAC and MP3 files, and a fake-disc rip that writes tagged files.
 
 ## Project layout
 

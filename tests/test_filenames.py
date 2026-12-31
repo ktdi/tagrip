@@ -1,7 +1,16 @@
 from pathlib import Path
 
-from tagrip.filenames import expand_pattern, output_path, preview_path, sanitize_component
+from tagrip.filenames import (
+    AUDIOBOOK_PATTERN,
+    MUSIC_PATTERN,
+    expand_pattern,
+    output_path,
+    pattern_for_mode,
+    preview_path,
+    sanitize_component,
+)
 from tagrip.models import Album, Track
+from tagrip.settings import Settings
 
 
 def sample_album() -> Album:
@@ -51,3 +60,33 @@ def test_unknown_tokens_become_empty():
     album = sample_album()
     path = expand_pattern("{title}{nope}", album, album.tracks[0])
     assert path == "Low Tide Radio"
+
+
+def test_music_mode_uses_album_track_pattern():
+    assert pattern_for_mode("music") == MUSIC_PATTERN
+    album = sample_album()
+    path = expand_pattern(pattern_for_mode("music"), album, album.tracks[0])
+    assert path == "The Lanterns/Harbor Lights/01 - Low Tide Radio"
+
+
+def test_audiobook_mode_uses_disc_folder_and_prefix():
+    assert pattern_for_mode("audiobook") == AUDIOBOOK_PATTERN
+    album = sample_album()
+    album.disc_number = 2
+    album.tracks[0].title = "Disc 2 Track 01"
+    path = expand_pattern(pattern_for_mode("audiobook"), album, album.tracks[0])
+    assert path == "The Lanterns/Harbor Lights/Disc 2/2-01 - Disc 2 Track 01"
+
+
+def test_custom_mode_uses_stored_pattern():
+    assert pattern_for_mode("custom", "{artist}/{title}") == "{artist}/{title}"
+    assert pattern_for_mode("custom", "") == MUSIC_PATTERN
+
+
+def test_settings_effective_pattern_follows_disc_type():
+    settings = Settings(disc_type="audiobook", filename_pattern="{artist}/{title}")
+    assert settings.effective_pattern() == AUDIOBOOK_PATTERN
+    settings.disc_type = "custom"
+    assert settings.effective_pattern() == "{artist}/{title}"
+    settings.disc_type = "music"
+    assert settings.effective_pattern() == MUSIC_PATTERN
