@@ -26,21 +26,36 @@ from ..helpers import (
     split_artist_title,
     swap_artist_title,
 )
+from ..history import (
+    EditHistory,
+    HistoryEntry,
+    apply_album_snapshot,
+    snapshot_album,
+)
 from ..metadata import MetadataError, apply_match, lookup_disc
 from ..models import Album, ReleaseMatch, format_duration
 from ..ripper import RipJob
 from ..settings import Settings, load_settings, save_settings
-from ..tags import detect_mime, load_files, load_folder, save_album_tags
+from ..tags import (
+    detect_mime,
+    load_files,
+    load_folder,
+    restore_file_snapshots,
+    save_album_tags,
+    snapshot_album_files,
+)
 
 
 FORMATS = [("flac", "FLAC"), ("mp3", "MP3"), ("ogg", "Ogg Vorbis"), ("opus", "Opus")]
 
 
 class TrackRow(Gtk.ListBoxRow):
-    def __init__(self, track, on_changed, on_toggled):
+    def __init__(self, track, on_changed, on_toggled, on_edit_start, on_edit_end):
         super().__init__()
         self.track = track
         self.on_changed = on_changed
+        self.on_edit_start = on_edit_start
+        self.on_edit_end = on_edit_end
         self.add_css_class("track-row")
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         box.set_margin_top(2)
@@ -56,11 +71,13 @@ class TrackRow(Gtk.ListBoxRow):
         self.title.set_text(track.title)
         self.title.set_placeholder_text("Track title")
         self.title.connect("changed", self._title_changed)
+        self._watch_focus(self.title)
         self.artist = Gtk.Entry()
         self.artist.set_hexpand(True)
         self.artist.set_text(track.artist)
         self.artist.set_placeholder_text("Track artist")
         self.artist.connect("changed", self._artist_changed)
+        self._watch_focus(self.artist)
         self.duration = Gtk.Label(label=format_duration(track.duration_seconds), width_chars=6, xalign=1)
         self.duration.add_css_class("mono")
         self.status = Gtk.Label(label=track.status or "", width_chars=10, xalign=0)
@@ -69,11 +86,19 @@ class TrackRow(Gtk.ListBoxRow):
             box.append(widget)
         self.set_child(box)
 
+    def _watch_focus(self, entry: Gtk.Entry) -> None:
+        focus = Gtk.EventControllerFocus()
+        focus.connect("enter", lambda *_: self.on_edit_start())
+        focus.connect("leave", lambda *_: self.on_edit_end())
+        entry.add_controller(focus)
+
     def _title_changed(self, entry: Gtk.Entry) -> None:
+        self.on_edit_start()
         self.track.title = entry.get_text()
         self.on_changed()
 
     def _artist_changed(self, entry: Gtk.Entry) -> None:
+        self.on_edit_start()
         self.track.artist = entry.get_text()
         self.on_changed()
 
@@ -100,8 +125,11 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.rip_job: RipJob | None = None
         self._updating = False
         self._rows: list[TrackRow] = []
+        self.history = EditHistory()
+        self._edit_baseline = None
         self.set_default_size(self.settings.window_width, self.settings.window_height)
         self.connect("close-request", self._on_close)
+        self._install_undo_keys()
 
         self._install_actions()
         self.toast_overlay = Adw.ToastOverlay()
@@ -129,6 +157,8 @@ class TagRipWindow(Adw.ApplicationWindow):
             ("save-tags", lambda *_: self.save_tags()),
             ("rip", lambda *_: self.start_rip()),
             ("choose-match", lambda *_: self.show_match_picker()),
+            ("undo", lambda *_: self.undo()),
+            ("redo", lambda *_: self.redo()),
         ):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", handler)
@@ -147,6 +177,16 @@ class TagRipWindow(Adw.ApplicationWindow):
         menu.append("Open folder…", "win.open-folder")
         open_btn.set_menu_model(menu)
         header.pack_start(open_btn)
+
+        self.undo_button = Gtk.Button(label="Undo")
+        self.undo_button.set_tooltip_text("Undo (Ctrl+Z)")
+        self.undo_button.set_action_name("win.undo")
+        header.pack_start(self.undo_button)
+
+        self.redo_button = Gtk.Button(label="Redo")
+        self.redo_button.set_tooltip_text("Redo (Ctrl+Shift+Z)")
+        self.redo_button.set_action_name("win.redo")
+        header.pack_start(self.redo_button)
 
         title = Adw.WindowTitle(title="TagRip", subtitle="Rip CDs and edit tags")
         header.set_title_widget(title)
@@ -262,6 +302,10 @@ class TagRipWindow(Adw.ApplicationWindow):
         panel.append(Gtk.Label(label=label, xalign=0))
         entry = Gtk.Entry()
         entry.connect("changed", self._album_fields_changed)
+        focus = Gtk.EventControllerFocus()
+        focus.connect("enter", lambda *_: self.begin_edit())
+        focus.connect("leave", lambda *_: self.commit_edit("Edit album field"))
+        entry.add_controller(focus)
         panel.append(entry)
         return entry
 
@@ -361,6 +405,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.save_button.set_sensitive(False)
         self.rip_button.set_sensitive(False)
         self.window_title.set_subtitle("Rip CDs and edit tags")
+        self._update_undo_buttons()
 
     def _show_editor(self) -> None:
         self.stack.set_visible_child_name("editor")
@@ -369,27 +414,12 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.rip_button.set_sensitive(not files_mode and bool(self.album.tracks))
         self.rip_button.set_visible(not files_mode)
         self.save_button.set_visible(files_mode)
+        self._update_undo_buttons()
 
     def set_album(self, album: Album) -> None:
-        self.album = album
-        self._updating = True
-        self.album_entry.set_text(album.album)
-        self.album_artist_entry.set_text(album.album_artist)
-        self.year_entry.set_text(album.year)
-        self.genre_entry.set_text(album.genre)
-        self.disc_spin.set_value(album.disc_number or 1)
-        self.disc_total_spin.set_value(album.disc_total or 1)
-        source = album.source or "Manual"
-        self.source_label.set_text(f"Source: {source}")
-        self._updating = False
-        self._rebuild_tracks()
-        self._refresh_cover()
-        self._refresh_preview()
-        subtitle = album.album or ("Files" if album.mode == "files" else "Untitled disc")
-        if album.album_artist:
-            subtitle = f"{album.album_artist} — {subtitle}"
-        self.window_title.set_subtitle(subtitle)
-        self._show_editor()
+        self.history.clear()
+        self._edit_baseline = None
+        self._show_album(album)
 
     def _rebuild_tracks(self) -> None:
         child = self.track_list.get_first_child()
@@ -399,7 +429,13 @@ class TagRipWindow(Adw.ApplicationWindow):
             child = nxt
         self._rows = []
         for track in self.album.tracks:
-            row = TrackRow(track, self._refresh_preview, self._row_toggled)
+            row = TrackRow(
+                track,
+                self._track_edited,
+                self._row_toggled,
+                self.begin_edit,
+                lambda: self.commit_edit("Edit track"),
+            )
             self.track_list.append(row)
             self._rows.append(row)
 
@@ -410,9 +446,16 @@ class TagRipWindow(Adw.ApplicationWindow):
         self._updating = False
         self._refresh_preview()
 
+    def _track_edited(self) -> None:
+        if self._updating:
+            return
+        self.begin_edit()
+        self._refresh_preview()
+
     def _album_fields_changed(self, *_args) -> None:
         if self._updating:
             return
+        self.begin_edit()
         previous_artist = self.album.album_artist
         self.album.album = self.album_entry.get_text()
         self.album.album_artist = self.album_artist_entry.get_text()
@@ -428,6 +471,8 @@ class TagRipWindow(Adw.ApplicationWindow):
         if self.album.album_artist:
             subtitle = f"{self.album.album_artist} — {subtitle}"
         self.window_title.set_subtitle(subtitle)
+        if _args and isinstance(_args[0], Gtk.SpinButton):
+            self.commit_edit("Change disc number")
 
     def _toggle_all(self, button: Gtk.CheckButton) -> None:
         active = button.get_active()
@@ -460,37 +505,187 @@ class TagRipWindow(Adw.ApplicationWindow):
         except Exception:
             self.cover_picture.set_paintable(None)
 
+    # ----- undo / redo -----
+
+    def _install_undo_keys(self) -> None:
+        controller = Gtk.EventControllerKey()
+        controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        controller.connect("key-pressed", self._on_undo_key)
+        self.add_controller(controller)
+
+    def _on_undo_key(self, _controller, keyval, _keycode, state) -> bool:
+        ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+        shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
+        if not ctrl:
+            return False
+        if keyval in (Gdk.KEY_z, Gdk.KEY_Z) and shift:
+            self.redo()
+            return True
+        if keyval in (Gdk.KEY_z, Gdk.KEY_Z):
+            self.undo()
+            return True
+        if keyval in (Gdk.KEY_y, Gdk.KEY_Y):
+            self.redo()
+            return True
+        return False
+
+    def begin_edit(self) -> None:
+        if self._updating or self._edit_baseline is not None:
+            return
+        if not self.album.tracks:
+            return
+        self._edit_baseline = snapshot_album(self.album)
+        self._update_undo_buttons()
+
+    def commit_edit(self, label: str = "Edit tags") -> None:
+        if self._updating or self._edit_baseline is None:
+            return
+        before = self._edit_baseline
+        self._edit_baseline = None
+        if not before.same_tags(snapshot_album(self.album)):
+            self.history.push_edit(before, label)
+        self._update_undo_buttons()
+
+    def record_action(self, label: str, mutate) -> None:
+        self.commit_edit()
+        before = snapshot_album(self.album)
+        mutate()
+        if not before.same_tags(snapshot_album(self.album)):
+            self.history.push_edit(before, label)
+        self._update_undo_buttons()
+
+    def _current_entry_for(self, kind: str, label: str) -> HistoryEntry:
+        if kind == "save":
+            return HistoryEntry(kind="save", label=label, files=snapshot_album_files(self.album))
+        return HistoryEntry(kind="edit", label=label, album=snapshot_album(self.album))
+
+    def undo(self) -> None:
+        self.commit_edit()
+        pending = self.history.peek_undo()
+        if pending is None:
+            self.toast("Nothing to undo")
+            return
+        entry = self.history.undo(self._current_entry_for(pending.kind, pending.label))
+        if entry:
+            self._restore_history_entry(entry)
+            self.toast(f"Undid {entry.label.lower()}")
+
+    def redo(self) -> None:
+        self.commit_edit()
+        pending = self.history.peek_redo()
+        if pending is None:
+            self.toast("Nothing to redo")
+            return
+        entry = self.history.redo(self._current_entry_for(pending.kind, pending.label))
+        if entry:
+            self._restore_history_entry(entry)
+            self.toast(f"Redid {entry.label.lower()}")
+
+    def _restore_history_entry(self, entry: HistoryEntry) -> None:
+        if entry.kind == "save" and entry.files is not None:
+            try:
+                restore_file_snapshots(entry.files)
+            except Exception as exc:
+                self.toast(f"Could not restore saved tags: {exc}")
+                return
+            paths = [str(snap.path) for snap in entry.files]
+            album = load_files(paths)
+            self._show_album(album)
+            return
+        if entry.album is not None:
+            apply_album_snapshot(self.album, entry.album)
+            self._show_album(self.album)
+
+    def _show_album(self, album: Album) -> None:
+        """Refresh the editor from album state without clearing undo history."""
+        self.album = album
+        self._updating = True
+        self.album_entry.set_text(album.album)
+        self.album_artist_entry.set_text(album.album_artist)
+        self.year_entry.set_text(album.year)
+        self.genre_entry.set_text(album.genre)
+        self.disc_spin.set_value(album.disc_number or 1)
+        self.disc_total_spin.set_value(album.disc_total or 1)
+        source = album.source or "Manual"
+        self.source_label.set_text(f"Source: {source}")
+        self._updating = False
+        self._rebuild_tracks()
+        self._refresh_cover()
+        self._refresh_preview()
+        subtitle = album.album or ("Files" if album.mode == "files" else "Untitled disc")
+        if album.album_artist:
+            subtitle = f"{album.album_artist} — {subtitle}"
+        self.window_title.set_subtitle(subtitle)
+        self._show_editor()
+        self._update_undo_buttons()
+
+    def _update_undo_buttons(self) -> None:
+        if not hasattr(self, "undo_button"):
+            return
+        can_undo = self.history.can_undo() or self._edit_baseline is not None
+        self.undo_button.set_sensitive(can_undo and bool(self.album.tracks))
+        self.redo_button.set_sensitive(self.history.can_redo() and bool(self.album.tracks))
+        undo_label = self.history.undo_label()
+        redo_label = self.history.redo_label()
+        self.undo_button.set_tooltip_text(
+            f"Undo {undo_label} (Ctrl+Z)" if undo_label else "Undo (Ctrl+Z)"
+        )
+        self.redo_button.set_tooltip_text(
+            f"Redo {redo_label} (Ctrl+Shift+Z)" if redo_label else "Redo (Ctrl+Shift+Z)"
+        )
+
     # ----- helpers -----
 
     def helper_title_case(self) -> None:
-        apply_title_case(self.album, self._selected_tracks())
-        self.set_album(self.album)
+        def mutate():
+            apply_title_case(self.album, self._selected_tracks())
+            self._show_album(self.album)
+
+        self.record_action("Title Case", mutate)
         self.toast("Applied title case")
 
     def helper_swap(self) -> None:
-        swap_artist_title(self._selected_tracks())
-        self._refresh_rows()
+        def mutate():
+            swap_artist_title(self._selected_tracks())
+            self._refresh_rows()
+
+        self.record_action("Swap artist/title", mutate)
         self.toast("Swapped artist and title")
 
     def helper_split(self) -> None:
-        changed = split_artist_title(self._selected_tracks())
-        self._refresh_rows()
-        self.toast(f"Split {changed} track titles")
+        changed = {"count": 0}
+
+        def mutate():
+            changed["count"] = split_artist_title(self._selected_tracks())
+            self._refresh_rows()
+
+        self.record_action("Split artist/title", mutate)
+        self.toast(f"Split {changed['count']} track titles")
 
     def helper_copy_artist(self) -> None:
-        copy_album_artist(self.album, self._selected_tracks())
-        self._refresh_rows()
+        def mutate():
+            copy_album_artist(self.album, self._selected_tracks())
+            self._refresh_rows()
+
+        self.record_action("Copy album artist", mutate)
         self.toast("Copied album artist to tracks")
 
     def helper_guess(self) -> None:
-        apply_filename_guesses(self.album)
-        self._refresh_rows()
+        def mutate():
+            apply_filename_guesses(self.album)
+            self._refresh_rows()
+
+        self.record_action("Guess from filenames", mutate)
         self.toast("Guessed tags from filenames")
 
     def apply_bulk(self) -> None:
         field = "artist" if self.bulk_field.get_selected() == 0 else "title"
-        set_field(self._selected_tracks(), field, self.bulk_value.get_text())
-        self._refresh_rows()
+
+        def mutate():
+            set_field(self._selected_tracks(), field, self.bulk_value.get_text())
+            self._refresh_rows()
+
+        self.record_action(f"Set selected {field}", mutate)
         self.toast(f"Updated {field} on selected tracks")
 
     # ----- loading -----
@@ -688,13 +883,20 @@ class TagRipWindow(Adw.ApplicationWindow):
         if not path:
             return
         data = Path(path).read_bytes()
-        self.album.cover_bytes = data
-        self.album.cover_mime = detect_mime(data)
-        self._refresh_cover()
+
+        def mutate():
+            self.album.cover_bytes = data
+            self.album.cover_mime = detect_mime(data)
+            self._refresh_cover()
+
+        self.record_action("Change cover", mutate)
 
     def clear_cover(self) -> None:
-        self.album.cover_bytes = None
-        self._refresh_cover()
+        def mutate():
+            self.album.cover_bytes = None
+            self._refresh_cover()
+
+        self.record_action("Remove cover", mutate)
 
     # ----- save / rip -----
 
@@ -702,12 +904,16 @@ class TagRipWindow(Adw.ApplicationWindow):
         if self.album.mode != "files":
             self.toast("Tags are written when you rip. Open files to save tags in place.")
             return
+        self.commit_edit()
         try:
+            previous = snapshot_album_files(self.album)
             count = save_album_tags(self.album)
         except Exception as exc:
             self.toast(f"Could not save tags: {exc}")
             return
-        self.toast(f"Saved tags to {count} files")
+        self.history.push_save(previous)
+        self._update_undo_buttons()
+        self.toast(f"Saved tags to {count} files — Ctrl+Z reverts this save")
 
     def start_rip(self) -> None:
         if self.album.mode == "files":

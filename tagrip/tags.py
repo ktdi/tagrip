@@ -25,6 +25,7 @@ from mutagen.mp3 import MP3
 from mutagen.oggopus import OggOpus
 from mutagen.oggvorbis import OggVorbis
 
+from .history import FileTagSnapshot, snapshot_file
 from .models import Album, Track
 
 AUDIO_EXTENSIONS = {".flac", ".mp3", ".ogg", ".oga", ".opus"}
@@ -310,3 +311,42 @@ def save_album_tags(album: Album) -> int:
             write_tags(track.path, album, track)
             written += 1
     return written
+
+
+def snapshot_album_files(album: Album) -> list[FileTagSnapshot]:
+    """Capture each file's current on-disk tags, including cover art."""
+    snapshots: list[FileTagSnapshot] = []
+    for track in album.tracks:
+        if not track.path:
+            continue
+        file_album, file_track = read_tags(track.path)
+        snapshots.append(snapshot_file(track.path, file_album, file_track))
+    return snapshots
+
+
+def restore_file_snapshots(snapshots: list[FileTagSnapshot]) -> int:
+    """Write a previous set of file tags back to disk."""
+    restored = 0
+    for snap in snapshots:
+        album = Album(
+            album=snap.album,
+            album_artist=snap.album_artist,
+            year=snap.year,
+            genre=snap.genre,
+            disc_number=snap.disc_number,
+            disc_total=snap.disc_total,
+            comment=snap.comment,
+            cover_bytes=snap.cover_bytes,
+            cover_mime=snap.cover_mime,
+            mode="files",
+        )
+        track = Track(
+            number=snap.track_number or 1,
+            title=snap.title,
+            artist=snap.artist,
+            path=snap.path,
+        )
+        album.tracks = [track]
+        write_tags(snap.path, album, track)
+        restored += 1
+    return restored

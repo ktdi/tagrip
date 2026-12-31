@@ -47,6 +47,8 @@ class TagRipApp(Adw.Application):
         self.set_accels_for_action("win.open-files", ["<Ctrl>o"])
         self.set_accels_for_action("win.save-tags", ["<Ctrl>s"])
         self.set_accels_for_action("win.rip", ["<Ctrl>r"])
+        self.set_accels_for_action("win.undo", ["<Ctrl>z"])
+        self.set_accels_for_action("win.redo", ["<Ctrl><Shift>z", "<Ctrl>y"])
 
     def _add_action(self, name, callback) -> None:
         action = Gio.SimpleAction.new(name, None)
