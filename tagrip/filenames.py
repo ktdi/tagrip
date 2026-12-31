@@ -20,6 +20,22 @@ FORMAT_EXTENSIONS = {
 }
 
 DEFAULT_PATTERN = "{albumartist}/{album}/{track:02} - {title}"
+MUSIC_PATTERN = DEFAULT_PATTERN
+AUDIOBOOK_PATTERN = "{albumartist}/{album}/Disc {disc}/{disc}-{track:02} - {title}"
+DISC_TYPES = ("music", "audiobook", "custom")
+DISC_TYPE_LABELS = {
+    "music": "Music album",
+    "audiobook": "Audiobook",
+    "custom": "Custom",
+}
+
+
+def pattern_for_mode(disc_type: str, custom_pattern: str = "") -> str:
+    if disc_type == "audiobook":
+        return AUDIOBOOK_PATTERN
+    if disc_type == "custom":
+        return custom_pattern or MUSIC_PATTERN
+    return MUSIC_PATTERN
 
 
 def sanitize_component(value: str, fallback: str = "Unknown") -> str:

@@ -1,5 +1,5 @@
 from tagrip.discid import freedb_disc_id, musicbrainz_disc_id, toc_query_string
-from tagrip.disc import parse_cdinfo_toc, toc_from_offsets
+from tagrip.disc import attach_cdtext, parse_cdinfo_toc, parse_cdtext, toc_from_offsets
 from tagrip.fake_disc import fake_toc
 
 
@@ -56,3 +56,44 @@ CD-ROM Track List (1 - 2)
     assert toc.track_count == 2
     assert toc.offsets == [150, 15640]
     assert toc.leadout == 27750
+
+
+CDTEXT_SAMPLE = """
+CD-Text for Disc:
+	TITLE: Harbor Lights
+	PERFORMER: The Lanterns
+CD-Text for Track  1:
+	TITLE: Low Tide Radio
+	PERFORMER: The Lanterns
+CD-Text for Track  2:
+	TITLE: Paper Boats
+	PERFORMER: The Lanterns
+"""
+
+
+def test_parse_cdtext_reads_disc_and_track_fields():
+    info = parse_cdtext(CDTEXT_SAMPLE)
+    assert info["album"] == "Harbor Lights"
+    assert info["artist"] == "The Lanterns"
+    assert info["titles"][1] == "Low Tide Radio"
+    assert info["titles"][2] == "Paper Boats"
+
+
+def test_toc_album_uses_cdtext_when_present():
+    toc = toc_from_offsets([150, 1000], 2000)
+    attach_cdtext(toc, CDTEXT_SAMPLE)
+    album = toc.to_album()
+    assert album.source == "CD-Text"
+    assert album.album == "Harbor Lights"
+    assert album.album_artist == "The Lanterns"
+    assert album.tracks[0].title == "Low Tide Radio"
+    assert album.tracks[1].title == "Paper Boats"
+
+
+def test_toc_album_uses_placeholders_without_cdtext():
+    toc = fake_toc()
+    album = toc.to_album()
+    assert album.source == "disc"
+    assert album.album == ""
+    assert album.tracks[0].title == "Track 01"
+    assert album.tracks[9].title == "Track 10"

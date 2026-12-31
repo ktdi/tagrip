@@ -17,11 +17,15 @@ from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk
 from ..disc import DriveError, default_device, get_drive
 from ..encode import available_formats
 from ..fake_disc import fake_album, fake_matches, fake_toc
-from ..filenames import preview_path
+from ..filenames import DISC_TYPE_LABELS, DISC_TYPES, preview_path
 from ..helpers import (
+    apply_audiobook_album_defaults,
+    apply_audiobook_output_defaults,
     apply_filename_guesses,
     apply_title_case,
     copy_album_artist,
+    name_audiobook_tracks,
+    preserve_album_fields,
     set_field,
     split_artist_title,
     swap_artist_title,
@@ -127,6 +131,9 @@ class TagRipWindow(Adw.ApplicationWindow):
         self._rows: list[TrackRow] = []
         self.history = EditHistory()
         self._edit_baseline = None
+        self._keep_album_on_load = False
+        self._lookup_token = 0
+        self._lookup_busy = False
         self.set_default_size(self.settings.window_width, self.settings.window_height)
         self.connect("close-request", self._on_close)
         self._install_undo_keys()
@@ -157,6 +164,7 @@ class TagRipWindow(Adw.ApplicationWindow):
             ("save-tags", lambda *_: self.save_tags()),
             ("rip", lambda *_: self.start_rip()),
             ("choose-match", lambda *_: self.show_match_picker()),
+            ("look-up-online", lambda *_: self.look_up_online()),
             ("undo", lambda *_: self.undo()),
             ("redo", lambda *_: self.redo()),
         ):
@@ -205,6 +213,7 @@ class TagRipWindow(Adw.ApplicationWindow):
 
         menu_btn = Gtk.MenuButton(icon_name="open-menu-symbolic")
         app_menu = Gio.Menu()
+        app_menu.append("Look up online", "win.look-up-online")
         app_menu.append("Choose release…", "win.choose-match")
         app_menu.append("Preferences", "app.preferences")
         app_menu.append("About TagRip", "app.about")
@@ -217,7 +226,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         page = Adw.StatusPage(
             icon_name="media-optical-symbolic",
             title="Insert an audio CD",
-            description="Load a disc to look up album details, then edit tags before you rip. You can also open files you already ripped.",
+            description="Load a disc to read the track list, then edit tags before you rip. Online lookup is optional. You can also open files you already ripped.",
         )
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         box.set_halign(Gtk.Align.CENTER)
@@ -285,9 +294,16 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.source_label.add_css_class("mono")
         panel.append(self.source_label)
 
+        lookup_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.lookup_button = Gtk.Button(label="Look up online")
+        self.lookup_button.set_action_name("win.look-up-online")
+        self.lookup_button.set_hexpand(True)
+        lookup_row.append(self.lookup_button)
         self.match_button = Gtk.Button(label="Choose release…")
         self.match_button.set_action_name("win.choose-match")
-        panel.append(self.match_button)
+        self.match_button.set_hexpand(True)
+        lookup_row.append(self.match_button)
+        panel.append(lookup_row)
 
         hint = Gtk.Label(
             label="Album fields apply to every track when you rip or save tags.",
@@ -330,6 +346,18 @@ class TagRipWindow(Adw.ApplicationWindow):
             btn.connect("clicked", lambda _b, h=handler: h())
             helpers.append(btn)
         panel.append(helpers)
+
+        self.audiobook_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.audiobook_bar.add_css_class("helper-bar")
+        for label, handler in (
+            ("Disc/track titles", lambda: self.helper_audiobook_names("disc")),
+            ("Chapter titles", lambda: self.helper_audiobook_names("chapter")),
+            ("Next disc", self.helper_next_disc),
+        ):
+            btn = Gtk.Button(label=label)
+            btn.connect("clicked", lambda _b, h=handler: h())
+            self.audiobook_bar.append(btn)
+        panel.append(self.audiobook_bar)
 
         apply_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         apply_bar.append(Gtk.Label(label="Set selected"))
@@ -375,8 +403,28 @@ class TagRipWindow(Adw.ApplicationWindow):
         bar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         bar.add_css_class("bottom-bar")
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        row.append(Gtk.Label(label="Disc type"))
+        type_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        type_box.add_css_class("linked")
+        type_box.add_css_class("disc-type-bar")
+        self.disc_type_buttons: dict[str, Gtk.ToggleButton] = {}
+        group_leader = None
+        self._updating = True
+        for key in DISC_TYPES:
+            btn = Gtk.ToggleButton(label=DISC_TYPE_LABELS[key])
+            if group_leader is None:
+                group_leader = btn
+            else:
+                btn.set_group(group_leader)
+            type_box.append(btn)
+            self.disc_type_buttons[key] = btn
+        current_type = self.settings.disc_type if self.settings.disc_type in DISC_TYPES else "music"
+        self.disc_type_buttons[current_type].set_active(True)
+        for key, btn in self.disc_type_buttons.items():
+            btn.connect("toggled", self._on_disc_type_toggled, key)
+        self._updating = False
+        row.append(type_box)
         row.append(Gtk.Label(label="Format"))
-        labels = [label for key, label in FORMATS if key in available_formats() or True]
         self.format_dropdown = Gtk.DropDown.new_from_strings([label for _, label in FORMATS])
         current = next((i for i, (key, _) in enumerate(FORMATS) if key == self.settings.format), 0)
         self.format_dropdown.set_selected(current)
@@ -392,10 +440,22 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.cancel_button.connect("clicked", lambda *_: self.cancel_rip())
         row.append(self.cancel_button)
         bar.append(row)
+
+        self.custom_pattern_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.custom_pattern_row.append(Gtk.Label(label="Filename pattern"))
+        self.custom_pattern_entry = Gtk.Entry()
+        self.custom_pattern_entry.set_hexpand(True)
+        self.custom_pattern_entry.set_placeholder_text("{albumartist}/{album}/{track:02} - {title}")
+        self.custom_pattern_entry.set_text(self.settings.filename_pattern)
+        self.custom_pattern_entry.connect("changed", self._custom_pattern_changed)
+        self.custom_pattern_row.append(self.custom_pattern_entry)
+        bar.append(self.custom_pattern_row)
+
         self.progress = Gtk.ProgressBar()
         self.progress.set_show_text(True)
         self.progress.set_visible(False)
         bar.append(self.progress)
+        self._sync_disc_type_ui()
         return bar
 
     # ----- album / tracks -----
@@ -406,6 +466,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.rip_button.set_sensitive(False)
         self.window_title.set_subtitle("Rip CDs and edit tags")
         self._update_undo_buttons()
+        self._update_lookup_buttons()
 
     def _show_editor(self) -> None:
         self.stack.set_visible_child_name("editor")
@@ -415,6 +476,14 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.rip_button.set_visible(not files_mode)
         self.save_button.set_visible(files_mode)
         self._update_undo_buttons()
+        self._update_lookup_buttons()
+
+    def _update_lookup_buttons(self) -> None:
+        if not hasattr(self, "lookup_button"):
+            return
+        can_lookup = bool(self.toc) and self.album.mode != "files" and not self._lookup_busy
+        self.lookup_button.set_sensitive(can_lookup)
+        self.match_button.set_sensitive(bool(self.matches) and not self._lookup_busy)
 
     def set_album(self, album: Album) -> None:
         self.history.clear()
@@ -492,8 +561,65 @@ class TagRipWindow(Adw.ApplicationWindow):
         if not self.album.tracks:
             self.preview_label.set_text("")
             return
-        preview = preview_path(self.settings.filename_pattern, self.album, fmt)
+        preview = preview_path(self.settings.effective_pattern(), self.album, fmt)
         self.preview_label.set_text(str(self.settings.resolved_output_dir() / preview))
+
+    def _on_disc_type_toggled(self, button: Gtk.ToggleButton, disc_type: str) -> None:
+        if self._updating or not button.get_active():
+            return
+        self._set_disc_type(disc_type, apply_defaults=True)
+
+    def _set_disc_type(self, disc_type: str, apply_defaults: bool = False) -> None:
+        if disc_type not in DISC_TYPES:
+            disc_type = "music"
+        previous = self.settings.disc_type
+        self.settings.disc_type = disc_type
+        if apply_defaults and disc_type == "audiobook" and previous != "audiobook":
+            self._apply_audiobook_defaults()
+        save_settings(self.settings)
+        self._sync_disc_type_ui()
+        self._refresh_preview()
+
+    def _apply_audiobook_defaults(self) -> None:
+        notes = []
+        if self.album.tracks and apply_audiobook_album_defaults(self.album):
+            self._updating = True
+            self.genre_entry.set_text(self.album.genre)
+            self._updating = False
+            notes.append("genre set to Audiobook")
+        if apply_audiobook_output_defaults(self.settings):
+            opus_index = next((i for i, (key, _) in enumerate(FORMATS) if key == "opus"), 0)
+            self.format_dropdown.set_selected(opus_index)
+            notes.append(f"Opus at {self.settings.opus_bitrate} kbps")
+        if notes:
+            self.toast("Audiobook mode: " + ", ".join(notes))
+
+    def _sync_disc_type_ui(self) -> None:
+        if not hasattr(self, "disc_type_buttons"):
+            return
+        disc_type = self.settings.disc_type if self.settings.disc_type in DISC_TYPES else "music"
+        self._updating = True
+        self.disc_type_buttons[disc_type].set_active(True)
+        self._updating = False
+        if hasattr(self, "custom_pattern_row"):
+            self.custom_pattern_row.set_visible(disc_type == "custom")
+        if hasattr(self, "audiobook_bar"):
+            self.audiobook_bar.set_visible(disc_type == "audiobook")
+
+    def _custom_pattern_changed(self, entry: Gtk.Entry) -> None:
+        if self._updating:
+            return
+        self.settings.filename_pattern = entry.get_text() or self.settings.filename_pattern
+        save_settings(self.settings)
+        self._refresh_preview()
+
+    def _apply_loaded_album(self, album: Album) -> None:
+        if self._keep_album_on_load:
+            album = preserve_album_fields(self.album, album)
+            self._keep_album_on_load = False
+        if self.settings.disc_type == "audiobook":
+            apply_audiobook_album_defaults(album)
+        self.set_album(album)
 
     def _refresh_cover(self) -> None:
         if not self.album.cover_bytes:
@@ -582,6 +708,7 @@ class TagRipWindow(Adw.ApplicationWindow):
             self.toast(f"Redid {entry.label.lower()}")
 
     def _restore_history_entry(self, entry: HistoryEntry) -> None:
+        self._keep_album_on_load = False
         if entry.kind == "save" and entry.files is not None:
             try:
                 restore_file_snapshots(entry.files)
@@ -678,6 +805,30 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.record_action("Guess from filenames", mutate)
         self.toast("Guessed tags from filenames")
 
+    def helper_audiobook_names(self, style: str) -> None:
+        def mutate():
+            name_audiobook_tracks(self.album, style)
+            self._refresh_rows()
+
+        label = "Chapter titles" if style == "chapter" else "Disc/track titles"
+        self.record_action(label, mutate)
+        self.toast(f"Named tracks as {label.lower()}")
+
+    def helper_next_disc(self) -> None:
+        if not self.album.tracks:
+            self.toast("Load a disc first")
+            return
+
+        def mutate():
+            self.album.disc_number = min(99, (self.album.disc_number or 1) + 1)
+            if (self.album.disc_total or 1) < self.album.disc_number:
+                self.album.disc_total = self.album.disc_number
+            self._show_album(self.album)
+
+        self.record_action("Next disc", mutate)
+        self._keep_album_on_load = True
+        self.toast("Insert the next disc, then click Load Disc. Album and author will be kept.")
+
     def apply_bulk(self) -> None:
         field = "artist" if self.bulk_field.get_selected() == 0 else "title"
 
@@ -691,16 +842,23 @@ class TagRipWindow(Adw.ApplicationWindow):
     # ----- loading -----
 
     def load_fake_disc(self) -> None:
+        self._lookup_token += 1
+        self._lookup_busy = False
         self.toc = fake_toc()
-        self.matches = fake_matches()
+        self.matches = []
         self.drive = get_drive(fake=True, toc=self.toc)
-        self.set_album(fake_album())
+        keep_fields = self._keep_album_on_load
+        self._apply_loaded_album(self.toc.to_album())
         self.toast("Loaded demo disc — edit any field, then rip or save")
+        if self.settings.auto_lookup and not keep_fields:
+            self.look_up_online()
 
     def load_disc(self) -> None:
         if self.fake_disc:
             self.load_fake_disc()
             return
+        self._lookup_token += 1
+        self._lookup_busy = False
         self.toast("Reading disc…")
 
         def worker():
@@ -708,20 +866,8 @@ class TagRipWindow(Adw.ApplicationWindow):
                 device = default_device(self.settings.device)
                 drive = get_drive(False)
                 toc = drive.read_toc(device)
-                matches = []
-                lookup_error = ""
-                try:
-                    matches = lookup_disc(toc, contact=self.settings.contact_email)
-                except MetadataError as exc:
-                    lookup_error = str(exc)
                 album = toc.to_album()
-                if matches:
-                    try:
-                        album = apply_match(matches[0], toc, contact=self.settings.contact_email)
-                    except Exception as exc:
-                        lookup_error = str(exc)
-                        album = toc.to_album()
-                GLib.idle_add(self._disc_loaded, drive, toc, matches, album, lookup_error)
+                GLib.idle_add(self._disc_loaded, drive, toc, album)
             except DriveError as exc:
                 GLib.idle_add(self._load_failed, str(exc))
             except Exception as exc:
@@ -729,20 +875,77 @@ class TagRipWindow(Adw.ApplicationWindow):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _disc_loaded(self, drive, toc, matches, album, lookup_error) -> None:
+    def _disc_loaded(self, drive, toc, album) -> None:
         self.drive = drive
         self.toc = toc
-        self.matches = matches
-        self.set_album(album)
-        if lookup_error:
-            self.toast(f"Loaded disc, metadata lookup failed: {lookup_error}")
-        elif not matches:
-            self.toast("Loaded disc. No metadata match — edit the tags yourself.")
-        elif len(matches) > 1:
+        self.matches = []
+        keep_fields = self._keep_album_on_load
+        self._apply_loaded_album(album)
+        if album.source == "CD-Text":
+            self.toast("Loaded disc from CD-Text")
+        else:
+            self.toast("Loaded disc. Edit the tags, or click Look up online.")
+        if self.settings.auto_lookup and not keep_fields:
+            self.look_up_online()
+
+    def look_up_online(self) -> None:
+        if self.album.mode == "files":
+            self.toast("Online lookup is for audio CDs")
+            return
+        if self.toc is None:
+            self.toast("Load a disc first")
+            return
+        if self._lookup_busy:
+            self.toast("Lookup already running")
+            return
+        self._lookup_busy = True
+        self._lookup_token += 1
+        token = self._lookup_token
+        self._update_lookup_buttons()
+        self.toast("Looking up metadata…")
+
+        def worker():
+            matches = []
+            album = None
+            error = ""
+            try:
+                if self.fake_disc:
+                    matches = fake_matches()
+                    album = fake_album()
+                else:
+                    matches = lookup_disc(self.toc, contact=self.settings.contact_email)
+                    if matches:
+                        album = apply_match(matches[0], self.toc, contact=self.settings.contact_email)
+            except MetadataError as exc:
+                error = str(exc)
+            except Exception as exc:
+                error = str(exc)
+            GLib.idle_add(self._lookup_finished, token, matches, album, error)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _lookup_finished(self, token, matches, album, error) -> None:
+        if token != self._lookup_token:
+            return
+        self._lookup_busy = False
+        self.matches = matches or []
+        self._update_lookup_buttons()
+        if error:
+            self.toast(f"Online lookup failed: {error}")
+            return
+        if not matches:
+            self.toast("No metadata match — edit the tags yourself.")
+            return
+        if album is not None:
+            if self._keep_album_on_load:
+                album = preserve_album_fields(self.album, album)
+            self.set_album(album)
+        if len(matches) > 1:
             self.toast(f"Found {len(matches)} matches")
             self.show_match_picker()
         else:
-            self.toast(f"Loaded {album.album or 'disc'}")
+            title = album.album if album is not None else matches[0].title
+            self.toast(f"Loaded {title or 'release'}")
 
     def _load_failed(self, message: str) -> None:
         self.toast(message)
@@ -990,7 +1193,12 @@ class TagRipWindow(Adw.ApplicationWindow):
         folder_row.add_suffix(folder_btn)
         group.add(folder_row)
 
-        pattern_row = Adw.EntryRow(title="Filename pattern")
+        disc_type_row = Adw.ComboRow(title="Default disc type")
+        disc_type_row.set_model(Gtk.StringList.new([DISC_TYPE_LABELS[key] for key in DISC_TYPES]))
+        disc_type_row.set_selected(next((i for i, key in enumerate(DISC_TYPES) if key == self.settings.disc_type), 0))
+        group.add(disc_type_row)
+
+        pattern_row = Adw.EntryRow(title="Custom filename pattern")
         pattern_row.set_text(self.settings.filename_pattern)
         group.add(pattern_row)
 
@@ -1015,6 +1223,9 @@ class TagRipWindow(Adw.ApplicationWindow):
         email_row = Adw.EntryRow(title="Contact email for metadata services")
         email_row.set_text(self.settings.contact_email)
         device_group.add(email_row)
+        auto_lookup = Adw.SwitchRow(title="Look up metadata automatically when loading a disc")
+        auto_lookup.set_active(self.settings.auto_lookup)
+        device_group.add(auto_lookup)
         page.add(device_group)
 
         quality = Adw.PreferencesGroup(title="Encoding")
@@ -1030,7 +1241,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         vorbis_row.set_title("Ogg Vorbis quality")
         vorbis_row.set_value(self.settings.vorbis_quality)
         quality.add(vorbis_row)
-        opus_row = Adw.SpinRow.new_with_range(64, 256, 8)
+        opus_row = Adw.SpinRow.new_with_range(16, 256, 8)
         opus_row.set_title("Opus bitrate (kbps)")
         opus_row.set_value(self.settings.opus_bitrate)
         quality.add(opus_row)
@@ -1040,16 +1251,32 @@ class TagRipWindow(Adw.ApplicationWindow):
         def on_close(*_args):
             self.settings.filename_pattern = pattern_row.get_text() or self.settings.filename_pattern
             self.settings.format = FORMATS[format_row.get_selected()][0]
+            chosen_type = DISC_TYPES[disc_type_row.get_selected()]
+            apply_defaults = chosen_type == "audiobook" and self.settings.disc_type != "audiobook"
+            self.settings.disc_type = chosen_type
             self.settings.overwrite = overwrite.get_active()
             self.settings.eject_after_rip = eject.get_active()
             self.settings.device = device_row.get_text().strip()
             self.settings.contact_email = email_row.get_text().strip() or "tagrip@localhost"
+            self.settings.auto_lookup = auto_lookup.get_active()
             self.settings.flac_compression = int(flac_row.get_value())
             self.settings.mp3_quality = int(mp3_row.get_value())
             self.settings.vorbis_quality = int(vorbis_row.get_value())
             self.settings.opus_bitrate = int(opus_row.get_value())
+            if apply_defaults:
+                apply_audiobook_output_defaults(self.settings)
+                if self.album.tracks and apply_audiobook_album_defaults(self.album):
+                    self._updating = True
+                    self.genre_entry.set_text(self.album.genre)
+                    self._updating = False
             save_settings(self.settings)
-            self.format_dropdown.set_selected(format_row.get_selected())
+            self.format_dropdown.set_selected(
+                next((i for i, (key, _) in enumerate(FORMATS) if key == self.settings.format), 0)
+            )
+            self._updating = True
+            self.custom_pattern_entry.set_text(self.settings.filename_pattern)
+            self._updating = False
+            self._sync_disc_type_ui()
             self._refresh_preview()
 
         prefs.connect("close-request", on_close)

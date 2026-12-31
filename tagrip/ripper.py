@@ -61,7 +61,7 @@ class RipJob:
                         return RipResult(written=written, cancelled=True)
                     dest = output_path(
                         base,
-                        self.settings.filename_pattern,
+                        self.settings.effective_pattern(),
                         self.album,
                         track,
                         self.fmt,

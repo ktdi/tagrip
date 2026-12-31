@@ -8,6 +8,8 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
+from .filenames import DISC_TYPES, MUSIC_PATTERN, pattern_for_mode
+
 
 def config_dir() -> Path:
     root = os.environ.get("XDG_CONFIG_HOME")
@@ -26,7 +28,8 @@ def default_music_dir() -> Path:
 @dataclass
 class Settings:
     output_dir: str = ""
-    filename_pattern: str = "{albumartist}/{album}/{track:02} - {title}"
+    disc_type: str = "music"
+    filename_pattern: str = MUSIC_PATTERN
     format: str = "flac"
     flac_compression: int = 5
     mp3_quality: int = 2
@@ -34,6 +37,7 @@ class Settings:
     opus_bitrate: int = 160
     device: str = ""
     contact_email: str = "tagrip@localhost"
+    auto_lookup: bool = False
     eject_after_rip: bool = False
     overwrite: bool = False
     window_width: int = 1120
@@ -43,6 +47,9 @@ class Settings:
         if self.output_dir:
             return Path(self.output_dir).expanduser()
         return default_music_dir()
+
+    def effective_pattern(self) -> str:
+        return pattern_for_mode(self.disc_type, self.filename_pattern)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -54,6 +61,11 @@ class Settings:
         settings = cls(**filtered)
         if not settings.output_dir:
             settings.output_dir = str(default_music_dir())
+        if settings.disc_type not in DISC_TYPES:
+            settings.disc_type = "music"
+        # Older settings files only stored a pattern. Keep a non-default pattern as Custom.
+        if "disc_type" not in data and settings.filename_pattern not in {"", MUSIC_PATTERN}:
+            settings.disc_type = "custom"
         return settings
 
 

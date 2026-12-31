@@ -132,7 +132,7 @@ class RealDrive:
                 f"Could not read an audio CD in {device}. Insert a disc and try again."
             ) from exc
         offsets = list(disc.track_offsets)
-        return DiscTOC(
+        toc = DiscTOC(
             device=device,
             first_track=disc.first_track,
             last_track=disc.last_track,
@@ -143,6 +143,8 @@ class RealDrive:
             freedb_id=disc.freedb_id,
             toc_string=disc.toc,
         )
+        attach_cdtext(toc, read_cdtext(device))
+        return toc
 
     def _toc_from_cdinfo(self, device: str) -> DiscTOC | None:
         if not shutil.which("cd-info"):
@@ -156,7 +158,10 @@ class RealDrive:
             )
         except (OSError, subprocess.TimeoutExpired):
             return None
-        return parse_cdinfo_toc(result.stdout, device=device)
+        toc = parse_cdinfo_toc(result.stdout, device=device)
+        if toc:
+            attach_cdtext(toc, result.stdout)
+        return toc
 
     def rip_track(
         self,
@@ -242,7 +247,77 @@ def parse_cdinfo_toc(text: str, device: str = "") -> DiscTOC | None:
     audio.sort()
     first = audio[0][0]
     offsets = [offset for _, offset in audio]
-    return toc_from_offsets(offsets, leadout_lsn + 150, device=device, first_track=first)
+    toc = toc_from_offsets(offsets, leadout_lsn + 150, device=device, first_track=first)
+    attach_cdtext(toc, text)
+    return toc
+
+
+CDTEXT_HEADER_RE = re.compile(
+    r"CD-Text(?:\s+for)?\s+(Disc|Track\s+(\d+))\s*:?",
+    re.IGNORECASE,
+)
+CDTEXT_FIELD_RE = re.compile(r"^\s*(TITLE|PERFORMER)\s*:\s*(.*)$", re.IGNORECASE)
+
+
+def parse_cdtext(text: str) -> dict[str, object]:
+    """Parse CD-Text blocks from cd-info output."""
+    album = ""
+    artist = ""
+    titles: dict[int, str] = {}
+    artists: dict[int, str] = {}
+    current: str | int | None = None
+    for raw in text.splitlines():
+        header = CDTEXT_HEADER_RE.search(raw)
+        if header:
+            current = "disc" if header.group(1).lower().startswith("disc") else int(header.group(2))
+            continue
+        field = CDTEXT_FIELD_RE.match(raw)
+        if not field or current is None:
+            continue
+        key, value = field.group(1).upper(), field.group(2).strip()
+        if not value:
+            continue
+        if current == "disc":
+            if key == "TITLE":
+                album = value
+            elif key == "PERFORMER":
+                artist = value
+        elif key == "TITLE":
+            titles[int(current)] = value
+        elif key == "PERFORMER":
+            artists[int(current)] = value
+    return {"album": album, "artist": artist, "titles": titles, "artists": artists}
+
+
+def attach_cdtext(toc: DiscTOC, text: str) -> DiscTOC:
+    info = parse_cdtext(text or "")
+    toc.cdtext_album = str(info["album"] or "")
+    toc.cdtext_artist = str(info["artist"] or "")
+    titles = info["titles"] if isinstance(info["titles"], dict) else {}
+    artists = info["artists"] if isinstance(info["artists"], dict) else {}
+    toc.cdtext_titles = []
+    toc.cdtext_artists = []
+    for index in range(toc.track_count):
+        number = toc.first_track + index
+        toc.cdtext_titles.append(str(titles.get(number, "") or ""))
+        toc.cdtext_artists.append(str(artists.get(number, "") or ""))
+    return toc
+
+
+def read_cdtext(device: str, timeout: float = 5.0) -> str:
+    """Read CD-Text with cd-info. Returns empty text when none is present."""
+    if not shutil.which("cd-info"):
+        return ""
+    try:
+        result = subprocess.run(
+            ["cd-info", "--no-header", "-q", "-C", device],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return result.stdout or ""
 
 
 class MockDrive:

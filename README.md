@@ -1,6 +1,6 @@
 # TagRip
 
-TagRip is a Linux desktop CD ripper whose main job is making tags easy to edit. Load an audio CD, pick a MusicBrainz or GnuDB match, fix album and track fields in one window, then rip to FLAC, MP3, Ogg Vorbis, or Opus with those tags already written.
+TagRip is a Linux desktop CD ripper whose main job is making tags easy to edit. Load an audio CD, edit album and track fields in one window, then rip to FLAC, MP3, Ogg Vorbis, or Opus with those tags already written. Online metadata lookup is optional.
 
 It is built for Ubuntu 24.04 and Zorin OS 18 (GNOME / Wayland) with GTK 4 and libadwaita.
 
@@ -8,12 +8,18 @@ It is built for Ubuntu 24.04 and Zorin OS 18 (GNOME / Wayland) with GTK 4 and li
 
 ![TagRip header with Undo and Redo controls](docs/screenshot-undo.png)
 
+![TagRip Audiobook disc type with Disc folder path preview](docs/screenshot-disc-type.png)
+
+![TagRip after loading a disc with placeholder tags and no online lookup](docs/screenshot-load-offline.png)
+
 ## Features
 
-- Detect the audio CD, read the TOC, and compute MusicBrainz and FreeDB disc IDs
-- Automatic metadata lookup from MusicBrainz, with GnuDB / CDDB as a fallback
-- Cover art from the Cover Art Archive
+- Detect the audio CD, read the TOC and any CD-Text, and show the track list immediately
+- Placeholder tags such as `Track 01` when the disc has no CD-Text
+- Optional online lookup from MusicBrainz, with GnuDB / CDDB as a fallback, via **Look up online**
+- Cover art from the Cover Art Archive when you look up a release
 - Choose among multiple matching releases
+- Preferences switch **Look up metadata automatically when loading a disc**, off by default
 - Accurate ripping with `cdparanoia`, per-track progress, and cancel
 - Encode to FLAC by default; MP3, Ogg Vorbis, and Opus are available
 - Tag editor:
@@ -25,7 +31,12 @@ It is built for Ubuntu 24.04 and Zorin OS 18 (GNOME / Wayland) with GTK 4 and li
 - Edit tags **before** ripping, or open a folder of already-ripped files and save tags later
 - After **Save Tags**, undo restores the previous file tags, including cover art; a short save history is kept for the session
 - Writes Vorbis comments, ID3v2.3, and embedded cover art
-- Configurable output folder and filename pattern, remembered between sessions
+- Disc type control: **Music album**, **Audiobook**, or **Custom**, remembered between sessions
+  - Music album writes `{albumartist}/{album}/{track:02} - {title}`
+  - Audiobook writes `{albumartist}/{album}/Disc {disc}/{disc}-{track:02} - {title}`, defaults genre to Audiobook, and suggests Opus at 48 kbps
+  - Audiobook helpers name tracks `Disc 1 Track 01` or `Chapter 01`, and **Next disc** bumps the disc number while keeping album and author
+  - Custom reveals the raw filename pattern field
+- Configurable output folder, remembered between sessions
 - Optional CLI: `tagrip lookup`, `tagrip rip`, `tagrip tag`
 
 ## Install on Ubuntu / Zorin
@@ -67,35 +78,47 @@ python3 -m tagrip --fake-disc
 
 ## Use
 
-1. Insert an audio CD and click **Load Disc**.
-2. If several releases match, pick the right one.
+1. Insert an audio CD and click **Load Disc**. TagRip reads the TOC and CD-Text only, then shows the tracks with no network wait.
+2. Edit the placeholder tags, or click **Look up online** if you want MusicBrainz or GnuDB metadata. If several releases match, pick the right one.
 3. Edit album fields on the left. Those values are written to every track.
 4. Click a track title or artist to edit it. Check tracks and use **Set selected** to change several at once.
 5. Use the helper buttons for Title Case, swapping artist and title, or copying the album artist.
 6. Undo a mistaken edit with the header-bar undo button or **Ctrl+Z**. Redo with **Ctrl+Shift+Z**.
-7. Choose FLAC, MP3, Ogg Vorbis, or Opus, then click **Rip**. Cancel stops the current job.
-8. To fix tags later, **Open → Open folder…**, edit, then **Save Tags**. If the save was wrong, undo writes the previous tags and cover art back to the files.
+7. Choose **Music album**, **Audiobook**, or **Custom** at the bottom of the window. The output path preview updates immediately.
+8. For an audiobook, use **Disc/track titles** or **Chapter titles**, then **Next disc** before loading the following CD.
+9. Choose FLAC, MP3, Ogg Vorbis, or Opus, then click **Rip**. Cancel stops the current job.
+10. To fix tags later, **Open → Open folder…**, edit, then **Save Tags**. If the save was wrong, undo writes the previous tags and cover art back to the files.
 
-Default output pattern:
+Music album output pattern:
 
 ```text
 {albumartist}/{album}/{track:02} - {title}
 ```
 
-Other tokens: `{artist}`, `{album}`, `{title}`, `{track}`, `{year}`, `{genre}`, `{disc}`, `{tracktotal}`.
+Audiobook output pattern:
 
-Preferences (output folder, pattern, format, device, contact email) are stored in `~/.config/tagrip/settings.json`.
+```text
+{albumartist}/{album}/Disc {disc}/{disc}-{track:02} - {title}
+```
 
-MusicBrainz and GnuDB ask clients to identify themselves. Set a contact email in Preferences if you use lookup often.
+Custom mode uses the filename pattern you type. Other tokens: `{artist}`, `{album}`, `{title}`, `{track}`, `{year}`, `{genre}`, `{disc}`, `{tracktotal}`.
+
+Preferences (output folder, default disc type, custom pattern, format, device, contact email, automatic lookup) are stored in `~/.config/tagrip/settings.json`. Automatic lookup is off unless you turn it on.
+
+MusicBrainz and GnuDB ask clients to identify themselves. Set a contact email in Preferences if you use lookup often. Lookup requests use short network timeouts and run in the background.
 
 ## CLI
 
 ```bash
 python3 -m tagrip lookup
+python3 -m tagrip lookup --online
 python3 -m tagrip rip --format flac --output ~/Music
+python3 -m tagrip rip --lookup --format flac --output ~/Music
 python3 -m tagrip tag ~/Music/The\ Lanterns/Harbor\ Lights --title-case
 python3 -m tagrip --fake-disc lookup
 ```
+
+`lookup` and `rip` read the TOC and CD-Text only. Pass `--online` or `--lookup` to search MusicBrainz and GnuDB.
 
 ## Tests
 
@@ -105,7 +128,7 @@ The drive layer is mockable, so tests do not need a CD:
 python3 -m pytest
 ```
 
-Tests cover disc ID calculation, filename patterns, metadata parsing, tag writing for FLAC/MP3/Ogg/Opus, settings, undo/redo history, reverting a save on sample FLAC and MP3 files, and a fake-disc rip that writes tagged files.
+Tests cover disc ID calculation, CD-Text parsing, filename patterns, disc-type modes, metadata parsing, tag writing for FLAC/MP3/Ogg/Opus, settings, undo/redo history, reverting a save on sample FLAC and MP3 files, CLI load without network lookup, and a fake-disc rip that writes tagged files.
 
 ## Project layout
 

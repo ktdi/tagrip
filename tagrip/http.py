@@ -9,7 +9,7 @@ import requests
 
 from . import APP_NAME, __version__
 
-DEFAULT_TIMEOUT = 20
+DEFAULT_TIMEOUT = 5
 
 
 def user_agent(contact: str = "") -> str:
@@ -23,7 +23,7 @@ def request(
     *,
     contact: str = "",
     timeout: int = DEFAULT_TIMEOUT,
-    retries: int = 3,
+    retries: int = 2,
     headers: Optional[dict] = None,
     **kwargs,
 ) -> requests.Response:
