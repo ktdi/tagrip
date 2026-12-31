@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .disc import default_device, get_drive
+from .disc import default_device, get_drive, read_toc_resilient
 from .fake_disc import fake_album, fake_toc
 from .helpers import apply_title_case
 from .metadata import apply_match, lookup_disc
@@ -85,7 +85,7 @@ def cmd_lookup(args, settings) -> int:
         return 0
     drive = get_drive(False)
     device = args.device or default_device(settings.device)
-    toc = drive.read_toc(device)
+    toc = read_toc_resilient(drive, device)
     album = toc.to_album()
     _print_toc(toc, album)
     if not args.online:
@@ -115,7 +115,7 @@ def cmd_rip(args, settings) -> int:
     else:
         drive = get_drive(False)
         device = args.device or default_device(settings.device)
-        toc = drive.read_toc(device)
+        toc = read_toc_resilient(drive, device)
         album = toc.to_album()
         if want_lookup:
             matches = lookup_disc(toc, contact=settings.contact_email)

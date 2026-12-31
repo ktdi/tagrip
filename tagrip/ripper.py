@@ -80,6 +80,10 @@ class RipJob:
             if self.cancel_event.is_set() or "cancelled" in str(exc).lower():
                 return RipResult(written=written, cancelled=True)
             return RipResult(written=written, error=str(exc))
+        finally:
+            release = getattr(self.drive, "release", None)
+            if callable(release):
+                release()
 
     def _destination(self, base: Path, track: Track) -> Path:
         dest = output_path(

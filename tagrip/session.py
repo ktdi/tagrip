@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
+
+_SESSION_LOCK = threading.Lock()
 
 from .helpers import name_audiobook_tracks
 from .models import Album
@@ -196,44 +199,46 @@ def apply_session_to_album(session: AudiobookSession, album: Album) -> Album:
 
 
 def load_session(directory: Path | None = None) -> AudiobookSession:
-    path = session_path(directory)
-    if not path.exists():
-        return AudiobookSession()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return AudiobookSession()
-    if not isinstance(data, dict):
-        return AudiobookSession()
-    cover_bytes = None
-    cover_file = cover_path(directory)
-    if data.get("has_cover") and cover_file.exists():
+    with _SESSION_LOCK:
+        path = session_path(directory)
+        if not path.exists():
+            return AudiobookSession()
         try:
-            cover_bytes = cover_file.read_bytes()
-        except OSError:
-            cover_bytes = None
-    session = AudiobookSession.from_dict(data, cover_bytes=cover_bytes)
-    return session
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return AudiobookSession()
+        if not isinstance(data, dict):
+            return AudiobookSession()
+        cover_bytes = None
+        cover_file = cover_path(directory)
+        if data.get("has_cover") and cover_file.exists():
+            try:
+                cover_bytes = cover_file.read_bytes()
+            except OSError:
+                cover_bytes = None
+        return AudiobookSession.from_dict(data, cover_bytes=cover_bytes)
 
 
 def save_session(session: AudiobookSession, directory: Path | None = None) -> None:
-    root = directory or config_dir()
-    root.mkdir(parents=True, exist_ok=True)
-    path = session_path(root)
-    cover_file = cover_path(root)
-    if session.cover_bytes:
-        cover_file.write_bytes(session.cover_bytes)
-    elif cover_file.exists():
-        cover_file.unlink()
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(session.to_dict(), indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    with _SESSION_LOCK:
+        root = directory or config_dir()
+        root.mkdir(parents=True, exist_ok=True)
+        path = session_path(root)
+        cover_file = cover_path(root)
+        if session.cover_bytes:
+            cover_file.write_bytes(session.cover_bytes)
+        elif cover_file.exists():
+            cover_file.unlink()
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(session.to_dict(), indent=2) + "\n", encoding="utf-8")
+        tmp.replace(path)
 
 
 def clear_session(directory: Path | None = None) -> None:
-    path = session_path(directory)
-    cover_file = cover_path(directory)
-    path.unlink(missing_ok=True)
-    cover_file.unlink(missing_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.unlink(missing_ok=True)
+    with _SESSION_LOCK:
+        path = session_path(directory)
+        cover_file = cover_path(directory)
+        path.unlink(missing_ok=True)
+        cover_file.unlink(missing_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.unlink(missing_ok=True)

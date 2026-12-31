@@ -5,10 +5,12 @@ The drive layer is mockable so the GUI and tests can run without hardware.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import wave
@@ -20,17 +22,46 @@ from .models import DiscTOC
 from .rip_modes import cdparanoia_command, format_rip_speed, reading_progress_message
 
 ProgressCallback = Callable[[float, str], None]
+StatusCallback = Callable[[str], None]
+
+READ_ATTEMPT_TIMEOUT = 8.0
+CDTEXT_TIMEOUT = 6.0
+RETRY_ATTEMPTS = 12
+RETRY_DELAY = 1.0
+NOT_READY_MARKERS = (
+    "not ready",
+    "no medium",
+    "medium not present",
+    "no disc",
+    "tray",
+    "cannot open",
+    "could not open",
+    "unable to open",
+    "no such file",
+    "no cd",
+    "ENOMEDIUM",
+    "drive not ready",
+)
 
 
 class DriveError(Exception):
     """Raised when a CD drive cannot be read or ripped."""
 
 
+class DriveNotReady(DriveError):
+    """Raised when the drive is present but the disc is not ready yet."""
+
+
 class DiscDrive(Protocol):
     def list_devices(self) -> list[str]:
         ...
 
-    def read_toc(self, device: str | None = None) -> DiscTOC:
+    def read_toc(
+        self,
+        device: str | None = None,
+        cancel: Optional[threading.Event] = None,
+        on_status: Optional[StatusCallback] = None,
+    ) -> DiscTOC:
         ...
 
     def rip_track(
@@ -114,58 +145,219 @@ def write_silence_wav(path: Path, seconds: float, rate: int = 44100) -> None:
         wav.writeframes(b"\x00\x00\x00\x00" * frames)
 
 
+def looks_not_ready(message: str) -> bool:
+    text = (message or "").lower()
+    return any(marker.lower() in text for marker in NOT_READY_MARKERS)
+
+
+def check_cancel(cancel: Optional[threading.Event]) -> None:
+    if cancel and cancel.is_set():
+        raise DriveError("Load cancelled.")
+
+
+def wait_or_cancel(seconds: float, cancel: Optional[threading.Event]) -> None:
+    deadline = time.monotonic() + max(0.0, seconds)
+    while time.monotonic() < deadline:
+        check_cancel(cancel)
+        remaining = deadline - time.monotonic()
+        threading.Event().wait(min(0.1, max(0.0, remaining)))
+    check_cancel(cancel)
+
+
+def package_parent() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def child_env() -> dict[str, str]:
+    env = os.environ.copy()
+    parent = str(package_parent())
+    current = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = parent if not current else parent + os.pathsep + current
+    return env
+
+
+def run_cancellable(
+    cmd: list[str],
+    *,
+    timeout: float,
+    cancel: Optional[threading.Event] = None,
+    env: Optional[dict[str, str]] = None,
+) -> tuple[int, str, str]:
+    """Run a command, killing it on timeout or cancel so the drive is released."""
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+    except OSError as exc:
+        raise DriveError(str(exc)) from exc
+    deadline = time.monotonic() + max(0.2, timeout)
+    try:
+        while True:
+            check_cancel(cancel)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                _stop_process(proc)
+                raise DriveNotReady("Drive not ready, try again")
+            try:
+                stdout, stderr = proc.communicate(timeout=min(0.2, remaining))
+                return proc.returncode or 0, stdout or "", stderr or ""
+            except subprocess.TimeoutExpired:
+                continue
+    except DriveError:
+        _stop_process(proc)
+        raise
+    finally:
+        if proc.poll() is None:
+            _stop_process(proc)
+
+
+def _stop_process(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def read_toc_resilient(
+    drive: DiscDrive,
+    device: str | None = None,
+    cancel: Optional[threading.Event] = None,
+    on_status: Optional[StatusCallback] = None,
+    attempts: int = RETRY_ATTEMPTS,
+    delay: float = RETRY_DELAY,
+) -> DiscTOC:
+    """Read a TOC, retrying while the drive spins up."""
+    last_error = "Drive not ready, try again"
+    for attempt in range(max(1, attempts)):
+        check_cancel(cancel)
+        if on_status:
+            on_status("Reading disc…" if attempt == 0 else "Drive not ready, waiting…")
+        try:
+            return drive.read_toc(device, cancel=cancel, on_status=on_status)
+        except DriveNotReady as exc:
+            last_error = str(exc) or last_error
+            if attempt + 1 >= attempts:
+                break
+            wait_or_cancel(delay, cancel)
+    raise DriveError("Drive not ready, try again")
+
+
 class RealDrive:
     """Read and rip a physical audio CD using libdiscid and cdparanoia."""
+
+    def __init__(self) -> None:
+        self._active_proc: subprocess.Popen | None = None
 
     def list_devices(self) -> list[str]:
         return discover_devices()
 
-    def read_toc(self, device: str | None = None) -> DiscTOC:
+    def release(self) -> None:
+        """Drop any leftover child process that still holds the drive."""
+        proc = self._active_proc
+        self._active_proc = None
+        if proc is not None:
+            _stop_process(proc)
+
+    def read_toc(
+        self,
+        device: str | None = None,
+        cancel: Optional[threading.Event] = None,
+        on_status: Optional[StatusCallback] = None,
+    ) -> DiscTOC:
+        self.release()
         device = device or (self.list_devices()[0] if self.list_devices() else "/dev/cdrom")
         if not Path(device).exists():
             raise DriveError(f"No CD drive found at {device}.")
-        try:
-            import libdiscid
-
-            disc = libdiscid.read(device)
-        except Exception as exc:
-            toc = self._toc_from_cdinfo(device)
-            if toc:
-                return toc
+        check_cancel(cancel)
+        if on_status:
+            on_status("Reading disc…")
+        toc, error = self._toc_from_libdiscid(device, cancel)
+        if toc is None:
+            toc = self._toc_from_cdinfo(device, cancel)
+        if toc is None:
+            message = error or f"Could not read an audio CD in {device}."
+            if looks_not_ready(message) or not error:
+                raise DriveNotReady("Drive not ready, try again")
             raise DriveError(
                 f"Could not read an audio CD in {device}. Insert a disc and try again."
-            ) from exc
-        offsets = list(disc.track_offsets)
-        toc = DiscTOC(
-            device=device,
-            first_track=disc.first_track,
-            last_track=disc.last_track,
-            leadout=disc.sectors,
-            offsets=offsets,
-            lengths=list(disc.track_lengths),
-            disc_id=disc.id,
-            freedb_id=disc.freedb_id,
-            toc_string=disc.toc,
-        )
-        attach_cdtext(toc, read_cdtext(device))
+            )
+        attach_cdtext(toc, read_cdtext(device, timeout=CDTEXT_TIMEOUT, cancel=cancel))
         return toc
 
-    def _toc_from_cdinfo(self, device: str) -> DiscTOC | None:
+    def _toc_from_libdiscid(
+        self,
+        device: str,
+        cancel: Optional[threading.Event],
+    ) -> tuple[DiscTOC | None, str]:
+        try:
+            code, stdout, stderr = run_cancellable(
+                [sys.executable, "-m", "tagrip.toc_reader", device],
+                timeout=READ_ATTEMPT_TIMEOUT,
+                cancel=cancel,
+                env=child_env(),
+            )
+        except DriveNotReady:
+            raise
+        except DriveError as exc:
+            return None, str(exc)
+        payload = _parse_json_payload(stdout) or _parse_json_payload(stderr)
+        if not payload:
+            message = (stderr or stdout or f"libdiscid exited with {code}").strip()
+            return None, message
+        if not payload.get("ok"):
+            return None, str(payload.get("error") or "Could not read the disc.")
+        try:
+            toc = DiscTOC(
+                device=device,
+                first_track=int(payload["first_track"]),
+                last_track=int(payload["last_track"]),
+                leadout=int(payload["leadout"]),
+                offsets=[int(value) for value in payload["offsets"]],
+                lengths=[int(value) for value in payload["lengths"]],
+                disc_id=str(payload["disc_id"]),
+                freedb_id=str(payload["freedb_id"]),
+                toc_string=str(payload["toc_string"]),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            return None, str(exc)
+        return toc, ""
+
+    def _toc_from_cdinfo(
+        self,
+        device: str,
+        cancel: Optional[threading.Event] = None,
+    ) -> DiscTOC | None:
         if not shutil.which("cd-info"):
             return None
         try:
-            result = subprocess.run(
+            _code, stdout, stderr = run_cancellable(
                 ["cd-info", "--no-header", "-q", "-C", device],
-                capture_output=True,
-                text=True,
-                timeout=20,
+                timeout=READ_ATTEMPT_TIMEOUT,
+                cancel=cancel,
             )
-        except (OSError, subprocess.TimeoutExpired):
+        except DriveNotReady:
+            raise
+        except DriveError:
             return None
-        toc = parse_cdinfo_toc(result.stdout, device=device)
+        toc = parse_cdinfo_toc(stdout, device=device)
         if toc:
-            attach_cdtext(toc, result.stdout)
-        return toc
+            attach_cdtext(toc, stdout)
+            return toc
+        message = (stderr or stdout).strip()
+        if looks_not_ready(message):
+            raise DriveNotReady("Drive not ready, try again")
+        return None
 
     def rip_track(
         self,
@@ -180,6 +372,7 @@ class RealDrive:
         if not shutil.which("cdparanoia"):
             raise DriveError("cdparanoia is not installed. Install the cdparanoia package.")
         dest_wav.parent.mkdir(parents=True, exist_ok=True)
+        self.release()
         cmd = cdparanoia_command(device, track_number, dest_wav, mode)
         proc = subprocess.Popen(
             cmd,
@@ -187,6 +380,7 @@ class RealDrive:
             stderr=subprocess.PIPE,
             text=True,
         )
+        self._active_proc = proc
         sector_re = re.compile(r"@\s*(\d+)")
         start_sector = None
         last_sector = None
@@ -196,7 +390,7 @@ class RealDrive:
         try:
             for line in proc.stderr:
                 if cancel and cancel.is_set():
-                    proc.terminate()
+                    _stop_process(proc)
                     raise DriveError("Rip cancelled.")
                 match = sector_re.search(line)
                 if match:
@@ -218,8 +412,9 @@ class RealDrive:
                         progress(frac, reading_progress_message(track_number, speed))
             code = proc.wait()
         finally:
-            if proc.poll() is None:
-                proc.kill()
+            _stop_process(proc)
+            if self._active_proc is proc:
+                self._active_proc = None
         if cancel and cancel.is_set():
             dest_wav.unlink(missing_ok=True)
             raise DriveError("Rip cancelled.")
@@ -232,10 +427,11 @@ class RealDrive:
             progress(1.0, reading_progress_message(track_number, speed).replace("Reading", "Read", 1))
 
     def eject(self, device: str) -> None:
+        self.release()
         tool = shutil.which("eject")
         if not tool:
             return
-        subprocess.run([tool, device], check=False, capture_output=True)
+        subprocess.run([tool, device], check=False, capture_output=True, timeout=15)
 
 
 CDINFO_TRACK_RE = re.compile(
@@ -321,35 +517,87 @@ def attach_cdtext(toc: DiscTOC, text: str) -> DiscTOC:
     return toc
 
 
-def read_cdtext(device: str, timeout: float = 5.0) -> str:
+def _parse_json_payload(text: str) -> dict | None:
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        start = raw.find("{")
+        end = raw.rfind("}")
+        if start < 0 or end <= start:
+            return None
+        try:
+            data = json.loads(raw[start : end + 1])
+        except json.JSONDecodeError:
+            return None
+    return data if isinstance(data, dict) else None
+
+
+def read_cdtext(
+    device: str,
+    timeout: float = 5.0,
+    cancel: Optional[threading.Event] = None,
+) -> str:
     """Read CD-Text with cd-info. Returns empty text when none is present."""
     if not shutil.which("cd-info"):
         return ""
     try:
-        result = subprocess.run(
+        _code, stdout, _stderr = run_cancellable(
             ["cd-info", "--no-header", "-q", "-C", device],
-            capture_output=True,
-            text=True,
             timeout=timeout,
+            cancel=cancel,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except DriveError:
         return ""
-    return result.stdout or ""
+    return stdout or ""
 
 
 class MockDrive:
     """Fake drive used by --fake-disc and automated tests."""
 
-    def __init__(self, toc: DiscTOC, *, rip_seconds: float = 0.25):
+    def __init__(
+        self,
+        toc: DiscTOC,
+        *,
+        rip_seconds: float = 0.25,
+        read_delay: float = 0.0,
+        not_ready_attempts: int = 0,
+    ):
         self.toc = toc
         self.rip_seconds = rip_seconds
+        self.read_delay = read_delay
+        self.not_ready_attempts = not_ready_attempts
         self.ejected = False
         self.ripped: list[int] = []
+        self.read_calls = 0
+        self.last_read_thread: threading.Thread | None = None
+        self.released = False
 
     def list_devices(self) -> list[str]:
         return [self.toc.device or "fake://disc"]
 
-    def read_toc(self, device: str | None = None) -> DiscTOC:
+    def release(self) -> None:
+        self.released = True
+
+    def read_toc(
+        self,
+        device: str | None = None,
+        cancel: Optional[threading.Event] = None,
+        on_status: Optional[StatusCallback] = None,
+    ) -> DiscTOC:
+        self.last_read_thread = threading.current_thread()
+        self.read_calls += 1
+        if on_status:
+            on_status("Reading disc…")
+        deadline = time.monotonic() + max(0.0, self.read_delay)
+        while time.monotonic() < deadline:
+            check_cancel(cancel)
+            threading.Event().wait(0.05)
+        check_cancel(cancel)
+        if self.read_calls <= self.not_ready_attempts:
+            raise DriveNotReady("Drive not ready, try again")
         return self.toc
 
     def rip_track(
@@ -383,6 +631,7 @@ class MockDrive:
             progress(1.0, reading_progress_message(track_number, speed).replace("Reading", "Read", 1))
 
     def eject(self, device: str) -> None:
+        self.release()
         self.ejected = True
 
 

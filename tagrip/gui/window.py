@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from copy import deepcopy
 from pathlib import Path
 
 import gi
@@ -14,7 +15,7 @@ gi.require_version("GdkPixbuf", "2.0")
 
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk
 
-from ..disc import DriveError, default_device, get_drive
+from ..disc import DriveError, RealDrive, default_device, get_drive, read_toc_resilient
 from ..encode import available_formats
 from ..fake_disc import fake_album, fake_matches, fake_toc
 from ..filenames import DISC_TYPE_LABELS, DISC_TYPES, preview_path
@@ -142,9 +143,13 @@ class TagRipWindow(Adw.ApplicationWindow):
         self._keep_album_on_load = False
         self._lookup_token = 0
         self._lookup_busy = False
-        self.audiobook_session: AudiobookSession = load_session()
-        self._naming_style = self.audiobook_session.naming_style
+        self.audiobook_session: AudiobookSession = AudiobookSession()
+        self._naming_style = ""
         self._session_hold_clear = False
+        self._loading = False
+        self._load_cancel = threading.Event()
+        self._load_token = 0
+        self._io_busy = False
         self.set_default_size(self.settings.window_width, self.settings.window_height)
         self.connect("close-request", self._on_close)
         self._install_undo_keys()
@@ -453,7 +458,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         row.append(self.rip_mode_dropdown)
         self.cancel_button = Gtk.Button(label="Cancel")
         self.cancel_button.set_visible(False)
-        self.cancel_button.connect("clicked", lambda *_: self.cancel_rip())
+        self.cancel_button.connect("clicked", lambda *_: self.cancel_current())
         row.append(self.cancel_button)
         bar.append(row)
 
@@ -473,12 +478,19 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.custom_pattern_row.append(self.custom_pattern_entry)
         bar.append(self.custom_pattern_row)
 
+        busy = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.load_spinner = Gtk.Spinner()
+        self.load_spinner.set_visible(False)
+        busy.append(self.load_spinner)
         self.progress = Gtk.ProgressBar()
         self.progress.set_show_text(True)
         self.progress.set_visible(False)
-        bar.append(self.progress)
+        self.progress.set_hexpand(True)
+        busy.append(self.progress)
+        bar.append(busy)
         self._sync_disc_type_ui()
         self._update_session_banner()
+        self._restore_session_async()
         return bar
 
     def _build_session_banner(self) -> Gtk.Widget:
@@ -674,7 +686,6 @@ class TagRipWindow(Adw.ApplicationWindow):
             self._keep_album_on_load = False
         if self.settings.disc_type == "audiobook":
             apply_audiobook_album_defaults(album)
-            self.audiobook_session = load_session()
             if self.audiobook_session.is_active():
                 self._session_hold_clear = False
                 apply_session_to_album(self.audiobook_session, album)
@@ -740,7 +751,8 @@ class TagRipWindow(Adw.ApplicationWindow):
             naming_style=self._naming_style or None,
             rip_mode=self._current_rip_mode(),
         )
-        save_session(self.audiobook_session)
+        snapshot = deepcopy(self.audiobook_session)
+        threading.Thread(target=save_session, args=(snapshot,), daemon=True).start()
         self._update_session_banner()
 
     def _update_session_banner(self) -> None:
@@ -761,7 +773,7 @@ class TagRipWindow(Adw.ApplicationWindow):
             self.toast("No audiobook in progress")
             return
         finished = self.audiobook_session.last_disc_ripped()
-        clear_session()
+        threading.Thread(target=clear_session, daemon=True).start()
         self.audiobook_session = AudiobookSession()
         self._naming_style = ""
         self._session_hold_clear = True
@@ -808,7 +820,8 @@ class TagRipWindow(Adw.ApplicationWindow):
         if not self.audiobook_session.is_active():
             return
         self.audiobook_session.mark_ripped(self.album.disc_number or 1)
-        save_session(self.audiobook_session)
+        snapshot = deepcopy(self.audiobook_session)
+        threading.Thread(target=save_session, args=(snapshot,), daemon=True).start()
         self._update_session_banner()
         ripped = self.album.disc_number or 1
         total = self.album.disc_total or self.audiobook_session.disc_total or 1
@@ -1043,54 +1056,112 @@ class TagRipWindow(Adw.ApplicationWindow):
     # ----- loading -----
 
     def load_fake_disc(self) -> None:
-        self._lookup_token += 1
-        self._lookup_busy = False
-        self.progress.set_visible(False)
         self.toc = fake_toc()
-        self.matches = []
         self.drive = get_drive(fake=True, toc=self.toc)
-        keep_fields = self._keep_album_on_load
-        session_applied = self._apply_loaded_album(self.toc.to_album())
-        if session_applied:
-            self.toast(self.audiobook_session.banner_text(self.album.disc_number))
-        else:
-            self.toast("Loaded demo disc — edit any field, then rip or save")
-        if self.settings.auto_lookup and not keep_fields and not session_applied:
-            self.look_up_online()
+        self._start_disc_load(fake=True)
 
     def load_disc(self) -> None:
         if self.fake_disc:
             self.load_fake_disc()
             return
+        self._start_disc_load(fake=False)
+
+    def _start_disc_load(self, fake: bool) -> None:
+        if self._loading or self.rip_job:
+            self.toast("Wait for the current job to finish")
+            return
         self._lookup_token += 1
         self._lookup_busy = False
-        self.progress.set_visible(False)
+        self._load_token += 1
+        token = self._load_token
+        self._load_cancel = threading.Event()
+        self._set_busy(True, "Reading disc…")
         self.toast("Reading disc…")
+        injected = self.drive if not fake and not isinstance(self.drive, RealDrive) else None
+        settings_device = self.settings.device
 
         def worker():
             try:
-                device = default_device(self.settings.device)
-                drive = get_drive(False)
-                toc = drive.read_toc(device)
+                session = load_session()
+                if fake:
+                    drive = get_drive(fake=True, toc=fake_toc())
+                    toc = drive.read_toc(cancel=self._load_cancel, on_status=self._load_status)
+                else:
+                    device = default_device(settings_device)
+                    drive = injected or get_drive(False)
+                    release = getattr(drive, "release", None)
+                    if callable(release):
+                        release()
+                    toc = read_toc_resilient(
+                        drive,
+                        device,
+                        cancel=self._load_cancel,
+                        on_status=self._load_status,
+                    )
                 album = toc.to_album()
-                GLib.idle_add(self._disc_loaded, drive, toc, album)
+                GLib.idle_add(self._disc_loaded, token, drive, toc, album, session)
             except DriveError as exc:
-                GLib.idle_add(self._load_failed, str(exc))
+                GLib.idle_add(self._load_failed, token, str(exc))
             except Exception as exc:
-                GLib.idle_add(self._load_failed, str(exc))
+                GLib.idle_add(self._load_failed, token, str(exc))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _disc_loaded(self, drive, toc, album) -> None:
+    def _load_status(self, message: str) -> None:
+        GLib.idle_add(self._update_progress, 0.0, message)
+
+    def _restore_session_async(self) -> None:
+        def worker():
+            session = load_session()
+            GLib.idle_add(self._session_restored, session)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _session_restored(self, session: AudiobookSession) -> None:
+        if self._session_hold_clear:
+            return
+        if self.audiobook_session.is_active():
+            return
+        self.audiobook_session = session
+        self._naming_style = session.naming_style or self._naming_style
+        self._update_session_banner()
+
+    def _set_busy(self, busy: bool, message: str = "") -> None:
+        self._loading = busy
+        self.load_spinner.set_visible(busy)
+        if busy:
+            self.load_spinner.start()
+            self.progress.set_visible(True)
+            self.progress.set_fraction(0)
+            self.progress.set_text(message or "Reading disc…")
+            self.cancel_button.set_visible(True)
+            self.rip_button.set_sensitive(False)
+        else:
+            self.load_spinner.stop()
+            if not self.rip_job:
+                self.cancel_button.set_visible(False)
+                if self.album.tracks and self.album.mode != "files":
+                    self.rip_button.set_sensitive(True)
+
+    def _disc_loaded(self, token, drive, toc, album, session) -> None:
+        if token != self._load_token:
+            return
+        self._set_busy(False)
+        self.progress.set_visible(False)
         self.drive = drive
         self.toc = toc
         self.matches = []
+        if session is not None:
+            self.audiobook_session = session
+            self._naming_style = session.naming_style or self._naming_style
         keep_fields = self._keep_album_on_load
         session_applied = self._apply_loaded_album(album)
         if session_applied:
             self.toast(self.audiobook_session.banner_text(self.album.disc_number))
         elif album.source == "CD-Text":
             self.toast("Loaded disc from CD-Text")
+        elif self.fake_disc:
+            self.toast("Loaded demo disc — edit any field, then rip or save")
         else:
             self.toast("Loaded disc. Edit the tags, or click Look up online.")
         if self.settings.auto_lookup and not keep_fields and not session_applied:
@@ -1155,7 +1226,14 @@ class TagRipWindow(Adw.ApplicationWindow):
             title = album.album if album is not None else matches[0].title
             self.toast(f"Loaded {title or 'release'}")
 
-    def _load_failed(self, message: str) -> None:
+    def _load_failed(self, token, message: str) -> None:
+        if token != self._load_token:
+            return
+        self._set_busy(False)
+        self.progress.set_visible(False)
+        if message == "Load cancelled.":
+            self.toast("Load cancelled")
+            return
         self.toast(message)
         dialog = Adw.AlertDialog(heading="Could not load disc", body=message)
         dialog.add_response("ok", "OK")
@@ -1258,24 +1336,49 @@ class TagRipWindow(Adw.ApplicationWindow):
         except GLib.Error:
             return
         if folder and folder.get_path():
+            self._load_folder_async(folder.get_path())
+
+    def _load_folder_async(self, folder: str) -> None:
+        if self._io_busy or self._loading:
+            self.toast("Wait for the current job to finish")
+            return
+        self._io_busy = True
+        self._set_busy(True, "Reading folder…")
+
+        def worker():
             try:
-                album = load_folder(folder.get_path())
+                album = load_folder(folder)
+                GLib.idle_add(self._files_loaded, album, "")
             except Exception as exc:
-                self.toast(f"Could not read folder: {exc}")
-                return
-            if not album.tracks:
-                self.toast("No FLAC, MP3, Ogg, or Opus files in that folder")
-                return
-            self.matches = []
-            self.toc = None
-            self.set_album(album)
-            self.toast(f"Opened {len(album.tracks)} files")
+                GLib.idle_add(self._files_loaded, None, str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _load_paths(self, paths: list[str]) -> None:
-        try:
-            album = load_files(paths)
-        except Exception as exc:
-            self.toast(f"Could not read files: {exc}")
+        if self._io_busy or self._loading:
+            self.toast("Wait for the current job to finish")
+            return
+        self._io_busy = True
+        self._set_busy(True, "Reading files…")
+
+        def worker():
+            try:
+                album = load_files(paths)
+                GLib.idle_add(self._files_loaded, album, "")
+            except Exception as exc:
+                GLib.idle_add(self._files_loaded, None, str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _files_loaded(self, album, error: str) -> None:
+        self._io_busy = False
+        self._set_busy(False)
+        self.progress.set_visible(False)
+        if error:
+            self.toast(f"Could not read files: {error}")
+            return
+        if album is None or not album.tracks:
+            self.toast("No FLAC, MP3, Ogg, or Opus files in that folder")
             return
         self.matches = []
         self.toc = None
@@ -1294,7 +1397,20 @@ class TagRipWindow(Adw.ApplicationWindow):
         path = gfile.get_path() if gfile else None
         if not path:
             return
-        data = Path(path).read_bytes()
+
+        def worker():
+            try:
+                data = Path(path).read_bytes()
+                GLib.idle_add(self._cover_loaded, data, "")
+            except Exception as exc:
+                GLib.idle_add(self._cover_loaded, None, str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _cover_loaded(self, data, error: str) -> None:
+        if error or data is None:
+            self.toast(f"Could not read cover: {error or 'empty file'}")
+            return
 
         def mutate():
             self.album.cover_bytes = data
@@ -1336,7 +1452,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         if not self.album.tracks:
             self.toast("Load a disc first")
             return
-        if self.rip_job:
+        if self.rip_job or self._loading:
             return
         fmt = FORMATS[self.format_dropdown.get_selected()][0]
         self.settings.format = fmt
@@ -1364,6 +1480,13 @@ class TagRipWindow(Adw.ApplicationWindow):
     def _update_progress(self, fraction: float, text: str) -> None:
         self.progress.set_fraction(fraction)
         self.progress.set_text(text)
+
+    def cancel_current(self) -> None:
+        if self._loading:
+            self._load_cancel.set()
+            self.toast("Cancelling…")
+            return
+        self.cancel_rip()
 
     def cancel_rip(self) -> None:
         if self.rip_job:
@@ -1522,8 +1645,21 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.toast_overlay.add_toast(Adw.Toast(title=message, timeout=3))
 
     def _on_close(self, *_args) -> bool:
+        self._load_cancel.set()
         self.settings.window_width = self.get_width()
         self.settings.window_height = self.get_height()
         save_settings(self.settings)
-        self._persist_audiobook_session()
+        if (
+            self.settings.disc_type == "audiobook"
+            and not self._session_hold_clear
+            and self.album.mode != "files"
+            and (self.album.album.strip() or self.album.album_artist.strip())
+        ):
+            self.audiobook_session.update_from_album(
+                self.album,
+                format=self._current_format() if hasattr(self, "format_dropdown") else self.settings.format,
+                naming_style=self._naming_style or None,
+                rip_mode=self._current_rip_mode(),
+            )
+            save_session(self.audiobook_session)
         return False
