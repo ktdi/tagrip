@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import threading
 from copy import deepcopy
 from pathlib import Path
@@ -462,11 +463,38 @@ class TagRipWindow(Adw.ApplicationWindow):
         row.append(self.cancel_button)
         bar.append(row)
 
+        dest_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        dest_row.add_css_class("destination-bar")
+        self.dest_button = Gtk.Button()
+        self.dest_button.set_tooltip_text("Choose where ripped files are saved")
+        dest_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        dest_inner.append(Gtk.Image.new_from_icon_name("folder-symbolic"))
+        self.dest_label = Gtk.Label(label="", xalign=0)
+        self.dest_label.set_ellipsize(3)
+        self.dest_label.set_max_width_chars(28)
+        dest_inner.append(self.dest_label)
+        self.dest_button.set_child(dest_inner)
+        self.dest_button.connect("clicked", lambda *_: self.choose_destination())
+        dest_row.append(self.dest_button)
+
+        self.recent_dest_button = Gtk.MenuButton()
+        self.recent_dest_button.set_icon_name("pan-down-symbolic")
+        self.recent_dest_button.set_tooltip_text("Recent destinations")
+        dest_row.append(self.recent_dest_button)
+
+        self.open_dest_button = Gtk.Button(label="Open folder")
+        self.open_dest_button.set_tooltip_text("Show the destination folder in the file manager")
+        self.open_dest_button.connect("clicked", lambda *_: self.open_destination_folder())
+        dest_row.append(self.open_dest_button)
+
         self.preview_label = Gtk.Label(label="", xalign=0)
         self.preview_label.set_hexpand(True)
         self.preview_label.add_css_class("mono")
         self.preview_label.set_ellipsize(3)  # END
-        bar.append(self.preview_label)
+        dest_row.append(self.preview_label)
+        bar.append(dest_row)
+        self._prefs_folder_rows: dict[str, Adw.ActionRow] = {}
+        self._refresh_destination_ui()
 
         self.custom_pattern_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.custom_pattern_row.append(Gtk.Label(label="Filename pattern"))
@@ -616,9 +644,11 @@ class TagRipWindow(Adw.ApplicationWindow):
         fmt = FORMATS[self.format_dropdown.get_selected()][0]
         if not self.album.tracks:
             self.preview_label.set_text("")
+            self._refresh_destination_ui()
             return
         preview = preview_path(self.settings.effective_pattern(), self.album, fmt)
         self.preview_label.set_text(str(self.settings.resolved_output_dir() / preview))
+        self._refresh_destination_ui()
 
     def _on_disc_type_toggled(self, button: Gtk.ToggleButton, disc_type: str) -> None:
         if self._updating or not button.get_active():
@@ -639,6 +669,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         save_settings(self.settings)
         self._sync_disc_type_ui()
         self._refresh_preview()
+        self._refresh_destination_ui()
         if disc_type == "audiobook":
             self._persist_audiobook_session()
         self._update_session_banner()
@@ -726,15 +757,18 @@ class TagRipWindow(Adw.ApplicationWindow):
 
     def _restore_session_output(self) -> None:
         fmt = self.audiobook_session.format
-        if not fmt:
-            return
-        index = next((i for i, (key, _) in enumerate(FORMATS) if key == fmt), None)
-        if index is None:
-            return
-        self.format_dropdown.set_selected(index)
-        self.settings.format = fmt
+        if fmt:
+            index = next((i for i, (key, _) in enumerate(FORMATS) if key == fmt), None)
+            if index is not None:
+                self.format_dropdown.set_selected(index)
+                self.settings.format = fmt
         if self.audiobook_session.rip_mode:
             self._set_rip_mode(self.audiobook_session.rip_mode)
+        if self.audiobook_session.output_dir:
+            self.settings.set_output_dir(self.audiobook_session.output_dir, "audiobook")
+            save_settings(self.settings)
+            self._refresh_destination_ui()
+            self._refresh_preview()
 
     def _persist_audiobook_session(self) -> None:
         if self.settings.disc_type != "audiobook":
@@ -750,6 +784,7 @@ class TagRipWindow(Adw.ApplicationWindow):
             format=self._current_format() if hasattr(self, "format_dropdown") else self.settings.format,
             naming_style=self._naming_style or None,
             rip_mode=self._current_rip_mode(),
+            output_dir=str(self.settings.resolved_output_dir()),
         )
         snapshot = deepcopy(self.audiobook_session)
         threading.Thread(target=save_session, args=(snapshot,), daemon=True).start()
@@ -1522,12 +1557,22 @@ class TagRipWindow(Adw.ApplicationWindow):
         page = Adw.PreferencesPage(title="Output", icon_name="folder-music-symbolic")
         group = Adw.PreferencesGroup(title="Files")
 
-        folder_row = Adw.ActionRow(title="Output folder", subtitle=str(self.settings.resolved_output_dir()))
-        folder_btn = Gtk.Button(label="Choose…")
-        folder_btn.set_valign(Gtk.Align.CENTER)
-        folder_btn.connect("clicked", lambda *_: self._choose_output_folder(folder_row))
-        folder_row.add_suffix(folder_btn)
-        group.add(folder_row)
+        music_dir = self.settings.music_output_dir or str(self.settings.resolved_output_dir())
+        music_row = Adw.ActionRow(title="Music album folder", subtitle=music_dir)
+        music_btn = Gtk.Button(label="Choose…")
+        music_btn.set_valign(Gtk.Align.CENTER)
+        music_btn.connect("clicked", lambda *_: self._choose_output_folder(music_row, "music"))
+        music_row.add_suffix(music_btn)
+        group.add(music_row)
+
+        book_dir = self.settings.audiobook_output_dir or str(self.settings.resolved_output_dir())
+        book_row = Adw.ActionRow(title="Audiobook folder", subtitle=book_dir)
+        book_btn = Gtk.Button(label="Choose…")
+        book_btn.set_valign(Gtk.Align.CENTER)
+        book_btn.connect("clicked", lambda *_: self._choose_output_folder(book_row, "audiobook"))
+        book_row.add_suffix(book_btn)
+        group.add(book_row)
+        self._prefs_folder_rows = {"music": music_row, "audiobook": book_row, "custom": music_row}
 
         disc_type_row = Adw.ComboRow(title="Default disc type")
         disc_type_row.set_model(Gtk.StringList.new([DISC_TYPE_LABELS[key] for key in DISC_TYPES]))
@@ -1621,12 +1666,26 @@ class TagRipWindow(Adw.ApplicationWindow):
             self._updating = False
             self._sync_disc_type_ui()
             self._refresh_preview()
+            self._refresh_destination_ui()
+            self._prefs_folder_rows = {}
 
         prefs.connect("close-request", on_close)
         prefs.present()
 
-    def _choose_output_folder(self, row: Adw.ActionRow) -> None:
-        dialog = Gtk.FileDialog(title="Choose output folder")
+    def _choose_output_folder(self, row: Adw.ActionRow, disc_type: str | None = None) -> None:
+        self.choose_destination(disc_type=disc_type, row=row)
+
+    def choose_destination(self, disc_type: str | None = None, row: Adw.ActionRow | None = None) -> None:
+        dialog = Gtk.FileDialog(title="Choose destination folder")
+        current = self.settings.resolved_output_dir()
+        if disc_type == "audiobook" and self.settings.audiobook_output_dir:
+            current = Path(self.settings.audiobook_output_dir).expanduser()
+        elif disc_type in {"music", "custom"} and self.settings.music_output_dir:
+            current = Path(self.settings.music_output_dir).expanduser()
+        if current.exists():
+            dialog.set_initial_folder(Gio.File.new_for_path(str(current)))
+        elif current.parent.exists():
+            dialog.set_initial_folder(Gio.File.new_for_path(str(current.parent)))
 
         def done(dlg, result):
             try:
@@ -1634,12 +1693,78 @@ class TagRipWindow(Adw.ApplicationWindow):
             except GLib.Error:
                 return
             if folder and folder.get_path():
-                self.settings.output_dir = folder.get_path()
-                row.set_subtitle(folder.get_path())
-                save_settings(self.settings)
-                self._refresh_preview()
+                self._apply_destination(folder.get_path(), disc_type=disc_type)
+                if row is not None:
+                    row.set_subtitle(folder.get_path())
 
         dialog.select_folder(self, None, done)
+
+    def _apply_destination(self, path: str, disc_type: str | None = None) -> None:
+        chosen = self.settings.set_output_dir(path, disc_type or self.settings.disc_type)
+        save_settings(self.settings)
+        self._refresh_destination_ui()
+        self._refresh_preview()
+        self._persist_audiobook_session()
+        self.toast(f"Saving ripped files to {chosen}")
+
+    def _refresh_destination_ui(self) -> None:
+        if not hasattr(self, "dest_label"):
+            return
+        path = str(self.settings.resolved_output_dir())
+        self.dest_label.set_text(path)
+        self.dest_button.set_tooltip_text(f"Destination: {path}")
+        menu = Gio.Menu()
+        recents = list(self.settings.recent_output_dirs)
+        if path not in recents:
+            recents.insert(0, path)
+        for index, item in enumerate(recents[:8]):
+            action_name = f"recent-dest-{index}"
+            existing = self.lookup_action(action_name)
+            if existing:
+                self.remove_action(action_name)
+            action = Gio.SimpleAction.new(action_name, None)
+            action.connect("activate", lambda *_a, chosen=item: self._apply_destination(chosen))
+            self.add_action(action)
+            menu.append(item, f"win.{action_name}")
+        if not recents:
+            menu.append("No recent folders", None)
+        self.recent_dest_button.set_menu_model(menu)
+        kind = "audiobook" if self.settings.disc_type == "audiobook" else "music"
+        row = self._prefs_folder_rows.get(kind)
+        if row is not None:
+            row.set_subtitle(path)
+        music_row = self._prefs_folder_rows.get("music")
+        if music_row is not None and self.settings.music_output_dir:
+            music_row.set_subtitle(self.settings.music_output_dir)
+        book_row = self._prefs_folder_rows.get("audiobook")
+        if book_row is not None and self.settings.audiobook_output_dir:
+            book_row.set_subtitle(self.settings.audiobook_output_dir)
+
+    def open_destination_folder(self) -> None:
+        path = self.settings.resolved_output_dir()
+
+        def worker():
+            try:
+                path.mkdir(parents=True, exist_ok=True)
+                GLib.idle_add(self._launch_folder, str(path), "")
+            except Exception as exc:
+                GLib.idle_add(self._launch_folder, str(path), str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _launch_folder(self, path: str, error: str) -> None:
+        if error:
+            self.toast(f"Could not open folder: {error}")
+            return
+        uri = Gio.File.new_for_path(path).get_uri()
+        try:
+            Gio.AppInfo.launch_default_for_uri(uri, None)
+        except Exception:
+            opener = "xdg-open"
+            try:
+                subprocess.Popen([opener, path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError as exc:
+                self.toast(f"Could not open folder: {exc}")
 
     def toast(self, message: str) -> None:
         self.toast_overlay.add_toast(Adw.Toast(title=message, timeout=3))
@@ -1660,6 +1785,7 @@ class TagRipWindow(Adw.ApplicationWindow):
                 format=self._current_format() if hasattr(self, "format_dropdown") else self.settings.format,
                 naming_style=self._naming_style or None,
                 rip_mode=self._current_rip_mode(),
+                output_dir=str(self.settings.resolved_output_dir()),
             )
             save_session(self.audiobook_session)
         return False

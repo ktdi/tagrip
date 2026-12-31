@@ -53,6 +53,7 @@ class AudiobookSession:
     format: str = ""
     naming_style: str = ""
     rip_mode: str = "fast"
+    output_dir: str = ""
     ripped_discs: list[int] = field(default_factory=list)
 
     def is_active(self) -> bool:
@@ -91,6 +92,7 @@ class AudiobookSession:
         format: str = "",
         naming_style: str | None = None,
         rip_mode: str = "",
+        output_dir: str = "",
     ) -> None:
         if album.album.strip():
             self.album = album.album.strip()
@@ -113,6 +115,8 @@ class AudiobookSession:
             self.naming_style = naming_style
         if rip_mode:
             self.rip_mode = normalize_rip_mode(rip_mode)
+        if output_dir:
+            self.output_dir = output_dir
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -127,6 +131,7 @@ class AudiobookSession:
             "format": self.format,
             "naming_style": self.naming_style,
             "rip_mode": self.rip_mode,
+            "output_dir": self.output_dir,
             "ripped_discs": list(self.ripped_discs),
         }
 
@@ -163,6 +168,7 @@ class AudiobookSession:
             format=str(data.get("format") or ""),
             naming_style=naming,
             rip_mode=rip_mode,
+            output_dir=str(data.get("output_dir") or ""),
             ripped_discs=ripped,
         )
 

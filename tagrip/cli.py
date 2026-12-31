@@ -103,7 +103,7 @@ def cmd_rip(args, settings) -> int:
     if args.format:
         settings.format = args.format
     if args.output:
-        settings.output_dir = args.output
+        settings.set_output_dir(args.output)
     if getattr(args, "rip_mode", ""):
         settings.rip_mode = args.rip_mode
     want_lookup = bool(args.lookup or settings.auto_lookup)

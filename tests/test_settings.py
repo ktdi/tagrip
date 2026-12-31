@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from tagrip.filenames import AUDIOBOOK_PATTERN, MUSIC_PATTERN
-from tagrip.settings import Settings, load_settings, save_settings
+from tagrip.settings import Settings, default_audiobook_dir, load_settings, save_settings
 
 
 def test_settings_roundtrip(tmp_path: Path):
@@ -74,6 +74,30 @@ def test_legacy_audiobook_settings_default_to_fast(tmp_path: Path):
     )
     loaded = load_settings(path)
     assert loaded.rip_mode == "fast"
+
+
+def test_destination_is_remembered_per_disc_type(tmp_path: Path):
+    path = tmp_path / "settings.json"
+    settings = Settings.from_dict({"output_dir": str(tmp_path / "Music")})
+    settings.set_output_dir(str(tmp_path / "Music"), "music")
+    settings.set_output_dir(str(tmp_path / "Audiobooks"), "audiobook")
+    settings.disc_type = "music"
+    assert settings.resolved_output_dir() == tmp_path / "Music"
+    settings.disc_type = "audiobook"
+    assert settings.resolved_output_dir() == tmp_path / "Audiobooks"
+    save_settings(settings, path)
+    loaded = load_settings(path)
+    loaded.disc_type = "audiobook"
+    assert loaded.resolved_output_dir() == tmp_path / "Audiobooks"
+    loaded.disc_type = "music"
+    assert loaded.resolved_output_dir() == tmp_path / "Music"
+    assert loaded.recent_output_dirs[0] == str(tmp_path / "Audiobooks")
+
+
+def test_missing_settings_default_audiobook_folder(tmp_path: Path):
+    loaded = load_settings(tmp_path / "missing.json")
+    loaded.disc_type = "audiobook"
+    assert loaded.resolved_output_dir() == default_audiobook_dir()
 
 
 def test_legacy_default_pattern_stays_music(tmp_path: Path):
