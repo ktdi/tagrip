@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=TagRip
+Comment=Rip audio CDs and edit tags
+Exec=tagrip
+Icon=tagrip
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Recorder;
+Keywords=CD;rip;FLAC;tags;MusicBrainz;
+StartupNotify=true

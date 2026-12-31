@@ -1,0 +1,47 @@
+.album-panel {
+  padding: 12px;
+}
+
+.cover-frame {
+  background: alpha(@window_fg_color, 0.06);
+  border-radius: 12px;
+  min-width: 196px;
+  min-height: 196px;
+}
+
+.cover-frame picture {
+  border-radius: 12px;
+}
+
+.track-header {
+  padding: 4px 10px;
+  font-weight: 600;
+  opacity: 0.7;
+}
+
+.track-row {
+  padding: 4px 8px;
+}
+
+.track-row entry {
+  min-height: 28px;
+}
+
+.helper-bar {
+  padding: 6px 0;
+}
+
+.mono {
+  font-family: inherit;
+  opacity: 0.75;
+}
+
+.status-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: alpha(@accent_bg_color, 0.18);
+}
+
+.bottom-bar {
+  padding: 8px 12px;
+}

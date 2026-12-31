@@ -1,0 +1,875 @@
+"""Main TagRip window: disc loading, tag editor, and ripping."""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+gi.require_version("Gdk", "4.0")
+gi.require_version("GdkPixbuf", "2.0")
+
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk
+
+from ..disc import DriveError, default_device, get_drive
+from ..encode import available_formats
+from ..fake_disc import fake_album, fake_matches, fake_toc
+from ..filenames import preview_path
+from ..helpers import (
+    apply_filename_guesses,
+    apply_title_case,
+    copy_album_artist,
+    set_field,
+    split_artist_title,
+    swap_artist_title,
+)
+from ..metadata import MetadataError, apply_match, lookup_disc
+from ..models import Album, ReleaseMatch, format_duration
+from ..ripper import RipJob
+from ..settings import Settings, load_settings, save_settings
+from ..tags import detect_mime, load_files, load_folder, save_album_tags
+
+
+FORMATS = [("flac", "FLAC"), ("mp3", "MP3"), ("ogg", "Ogg Vorbis"), ("opus", "Opus")]
+
+
+class TrackRow(Gtk.ListBoxRow):
+    def __init__(self, track, on_changed, on_toggled):
+        super().__init__()
+        self.track = track
+        self.on_changed = on_changed
+        self.add_css_class("track-row")
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        box.set_margin_top(2)
+        box.set_margin_bottom(2)
+        self.check = Gtk.CheckButton()
+        self.check.set_active(track.selected)
+        self.check.set_tooltip_text("Include this track when ripping or applying helpers")
+        self.check.connect("toggled", lambda *_: on_toggled(self))
+        self.number = Gtk.Label(label=f"{track.number:02d}", width_chars=3, xalign=1)
+        self.number.add_css_class("mono")
+        self.title = Gtk.Entry()
+        self.title.set_hexpand(True)
+        self.title.set_text(track.title)
+        self.title.set_placeholder_text("Track title")
+        self.title.connect("changed", self._title_changed)
+        self.artist = Gtk.Entry()
+        self.artist.set_hexpand(True)
+        self.artist.set_text(track.artist)
+        self.artist.set_placeholder_text("Track artist")
+        self.artist.connect("changed", self._artist_changed)
+        self.duration = Gtk.Label(label=format_duration(track.duration_seconds), width_chars=6, xalign=1)
+        self.duration.add_css_class("mono")
+        self.status = Gtk.Label(label=track.status or "", width_chars=10, xalign=0)
+        self.status.add_css_class("mono")
+        for widget in (self.check, self.number, self.title, self.artist, self.duration, self.status):
+            box.append(widget)
+        self.set_child(box)
+
+    def _title_changed(self, entry: Gtk.Entry) -> None:
+        self.track.title = entry.get_text()
+        self.on_changed()
+
+    def _artist_changed(self, entry: Gtk.Entry) -> None:
+        self.track.artist = entry.get_text()
+        self.on_changed()
+
+    def refresh(self) -> None:
+        self.number.set_text(f"{self.track.number:02d}")
+        if self.title.get_text() != self.track.title:
+            self.title.set_text(self.track.title)
+        if self.artist.get_text() != self.track.artist:
+            self.artist.set_text(self.track.artist)
+        self.duration.set_text(format_duration(self.track.duration_seconds))
+        self.status.set_text(self.track.status or "")
+        self.check.set_active(self.track.selected)
+
+
+class TagRipWindow(Adw.ApplicationWindow):
+    def __init__(self, app: Adw.Application, fake_disc: bool = False):
+        super().__init__(application=app, title="TagRip")
+        self.fake_disc = fake_disc
+        self.settings: Settings = load_settings()
+        self.album = Album()
+        self.matches: list[ReleaseMatch] = []
+        self.toc = None
+        self.drive = get_drive(fake=fake_disc)
+        self.rip_job: RipJob | None = None
+        self._updating = False
+        self._rows: list[TrackRow] = []
+        self.set_default_size(self.settings.window_width, self.settings.window_height)
+        self.connect("close-request", self._on_close)
+
+        self._install_actions()
+        self.toast_overlay = Adw.ToastOverlay()
+        self.set_content(self.toast_overlay)
+
+        toolbar = Adw.ToolbarView()
+        self.toast_overlay.set_child(toolbar)
+        toolbar.add_top_bar(self._build_header())
+
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        toolbar.set_content(self.stack)
+        self.stack.add_named(self._build_empty(), "empty")
+        self.stack.add_named(self._build_editor(), "editor")
+        toolbar.add_bottom_bar(self._build_bottom())
+        self._show_empty()
+
+    # ----- chrome -----
+
+    def _install_actions(self) -> None:
+        for name, handler in (
+            ("load-disc", lambda *_: self.load_disc()),
+            ("open-files", lambda *_: self.open_files()),
+            ("open-folder", lambda *_: self.open_folder()),
+            ("save-tags", lambda *_: self.save_tags()),
+            ("rip", lambda *_: self.start_rip()),
+            ("choose-match", lambda *_: self.show_match_picker()),
+        ):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", handler)
+            self.add_action(action)
+
+    def _build_header(self) -> Adw.HeaderBar:
+        header = Adw.HeaderBar()
+        load_btn = Gtk.Button(label="Load Disc")
+        load_btn.add_css_class("suggested-action")
+        load_btn.set_action_name("win.load-disc")
+        header.pack_start(load_btn)
+
+        open_btn = Gtk.MenuButton(label="Open")
+        menu = Gio.Menu()
+        menu.append("Open files…", "win.open-files")
+        menu.append("Open folder…", "win.open-folder")
+        open_btn.set_menu_model(menu)
+        header.pack_start(open_btn)
+
+        title = Adw.WindowTitle(title="TagRip", subtitle="Rip CDs and edit tags")
+        header.set_title_widget(title)
+        self.window_title = title
+
+        rip_btn = Gtk.Button(label="Rip")
+        rip_btn.add_css_class("suggested-action")
+        rip_btn.set_action_name("win.rip")
+        self.rip_button = rip_btn
+        header.pack_end(rip_btn)
+
+        save_btn = Gtk.Button(label="Save Tags")
+        save_btn.set_action_name("win.save-tags")
+        self.save_button = save_btn
+        header.pack_end(save_btn)
+
+        menu_btn = Gtk.MenuButton(icon_name="open-menu-symbolic")
+        app_menu = Gio.Menu()
+        app_menu.append("Choose release…", "win.choose-match")
+        app_menu.append("Preferences", "app.preferences")
+        app_menu.append("About TagRip", "app.about")
+        app_menu.append("Quit", "app.quit")
+        menu_btn.set_menu_model(app_menu)
+        header.pack_end(menu_btn)
+        return header
+
+    def _build_empty(self) -> Gtk.Widget:
+        page = Adw.StatusPage(
+            icon_name="media-optical-symbolic",
+            title="Insert an audio CD",
+            description="Load a disc to look up album details, then edit tags before you rip. You can also open files you already ripped.",
+        )
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        box.set_halign(Gtk.Align.CENTER)
+        load = Gtk.Button(label="Load Disc")
+        load.add_css_class("suggested-action")
+        load.add_css_class("pill")
+        load.set_action_name("win.load-disc")
+        folder = Gtk.Button(label="Open Folder")
+        folder.add_css_class("pill")
+        folder.set_action_name("win.open-folder")
+        box.append(load)
+        box.append(folder)
+        page.set_child(box)
+        return page
+
+    def _build_editor(self) -> Gtk.Widget:
+        root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        root.append(self._build_album_panel())
+        root.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+        root.append(self._build_track_panel())
+        return root
+
+    def _build_album_panel(self) -> Gtk.Widget:
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        panel.add_css_class("album-panel")
+        panel.set_size_request(280, -1)
+
+        self.cover_button = Gtk.Button()
+        self.cover_button.add_css_class("cover-frame")
+        self.cover_button.set_tooltip_text("Click to choose a cover image")
+        self.cover_button.connect("clicked", lambda *_: self.choose_cover())
+        self.cover_picture = Gtk.Picture()
+        self.cover_picture.set_content_fit(Gtk.ContentFit.COVER)
+        self.cover_picture.set_size_request(196, 196)
+        self.cover_button.set_child(self.cover_picture)
+        panel.append(self.cover_button)
+
+        cover_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        clear_cover = Gtk.Button(label="Remove cover")
+        clear_cover.connect("clicked", lambda *_: self.clear_cover())
+        cover_actions.append(clear_cover)
+        panel.append(cover_actions)
+
+        self.album_entry = self._labeled_entry(panel, "Album")
+        self.album_artist_entry = self._labeled_entry(panel, "Album artist")
+        self.year_entry = self._labeled_entry(panel, "Year")
+        self.genre_entry = self._labeled_entry(panel, "Genre")
+
+        disc_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        disc_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        disc_col.append(Gtk.Label(label="Disc", xalign=0))
+        self.disc_spin = Gtk.SpinButton.new_with_range(1, 99, 1)
+        self.disc_spin.connect("value-changed", self._album_fields_changed)
+        disc_col.append(self.disc_spin)
+        total_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        total_col.append(Gtk.Label(label="of", xalign=0))
+        self.disc_total_spin = Gtk.SpinButton.new_with_range(1, 99, 1)
+        self.disc_total_spin.connect("value-changed", self._album_fields_changed)
+        total_col.append(self.disc_total_spin)
+        disc_box.append(disc_col)
+        disc_box.append(total_col)
+        panel.append(disc_box)
+
+        self.source_label = Gtk.Label(label="", xalign=0, wrap=True)
+        self.source_label.add_css_class("mono")
+        panel.append(self.source_label)
+
+        self.match_button = Gtk.Button(label="Choose release…")
+        self.match_button.set_action_name("win.choose-match")
+        panel.append(self.match_button)
+
+        hint = Gtk.Label(
+            label="Album fields apply to every track when you rip or save tags.",
+            wrap=True,
+            xalign=0,
+        )
+        hint.add_css_class("dim-label")
+        panel.append(hint)
+        return panel
+
+    def _labeled_entry(self, panel: Gtk.Box, label: str) -> Gtk.Entry:
+        panel.append(Gtk.Label(label=label, xalign=0))
+        entry = Gtk.Entry()
+        entry.connect("changed", self._album_fields_changed)
+        panel.append(entry)
+        return entry
+
+    def _build_track_panel(self) -> Gtk.Widget:
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        panel.set_hexpand(True)
+        panel.set_margin_start(12)
+        panel.set_margin_end(12)
+        panel.set_margin_top(10)
+        panel.set_margin_bottom(8)
+
+        helpers = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        helpers.add_css_class("helper-bar")
+        for label, handler in (
+            ("Title Case", self.helper_title_case),
+            ("Swap Artist/Title", self.helper_swap),
+            ("Split Artist – Title", self.helper_split),
+            ("Copy Album Artist", self.helper_copy_artist),
+            ("Guess from Filenames", self.helper_guess),
+        ):
+            btn = Gtk.Button(label=label)
+            btn.connect("clicked", lambda _b, h=handler: h())
+            helpers.append(btn)
+        panel.append(helpers)
+
+        apply_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        apply_bar.append(Gtk.Label(label="Set selected"))
+        self.bulk_field = Gtk.DropDown.new_from_strings(["Artist", "Title"])
+        apply_bar.append(self.bulk_field)
+        self.bulk_value = Gtk.Entry()
+        self.bulk_value.set_hexpand(True)
+        self.bulk_value.set_placeholder_text("Value for checked tracks")
+        apply_bar.append(self.bulk_value)
+        apply_btn = Gtk.Button(label="Apply")
+        apply_btn.connect("clicked", lambda *_: self.apply_bulk())
+        apply_bar.append(apply_btn)
+        panel.append(apply_bar)
+
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        header.add_css_class("track-header")
+        self.select_all = Gtk.CheckButton()
+        self.select_all.set_active(True)
+        self.select_all.connect("toggled", self._toggle_all)
+        header.append(self.select_all)
+        header.append(Gtk.Label(label="#", width_chars=3, xalign=1))
+        title_h = Gtk.Label(label="Title", xalign=0)
+        title_h.set_hexpand(True)
+        artist_h = Gtk.Label(label="Artist", xalign=0)
+        artist_h.set_hexpand(True)
+        header.append(title_h)
+        header.append(artist_h)
+        header.append(Gtk.Label(label="Time", width_chars=6, xalign=1))
+        header.append(Gtk.Label(label="Status", width_chars=10, xalign=0))
+        panel.append(header)
+
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_vexpand(True)
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.track_list = Gtk.ListBox()
+        self.track_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.track_list.add_css_class("boxed-list")
+        scrolled.set_child(self.track_list)
+        panel.append(scrolled)
+        return panel
+
+    def _build_bottom(self) -> Gtk.Widget:
+        bar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        bar.add_css_class("bottom-bar")
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        row.append(Gtk.Label(label="Format"))
+        labels = [label for key, label in FORMATS if key in available_formats() or True]
+        self.format_dropdown = Gtk.DropDown.new_from_strings([label for _, label in FORMATS])
+        current = next((i for i, (key, _) in enumerate(FORMATS) if key == self.settings.format), 0)
+        self.format_dropdown.set_selected(current)
+        self.format_dropdown.connect("notify::selected", lambda *_: self._refresh_preview())
+        row.append(self.format_dropdown)
+        self.preview_label = Gtk.Label(label="", xalign=0)
+        self.preview_label.set_hexpand(True)
+        self.preview_label.add_css_class("mono")
+        self.preview_label.set_ellipsize(3)  # END
+        row.append(self.preview_label)
+        self.cancel_button = Gtk.Button(label="Cancel")
+        self.cancel_button.set_visible(False)
+        self.cancel_button.connect("clicked", lambda *_: self.cancel_rip())
+        row.append(self.cancel_button)
+        bar.append(row)
+        self.progress = Gtk.ProgressBar()
+        self.progress.set_show_text(True)
+        self.progress.set_visible(False)
+        bar.append(self.progress)
+        return bar
+
+    # ----- album / tracks -----
+
+    def _show_empty(self) -> None:
+        self.stack.set_visible_child_name("empty")
+        self.save_button.set_sensitive(False)
+        self.rip_button.set_sensitive(False)
+        self.window_title.set_subtitle("Rip CDs and edit tags")
+
+    def _show_editor(self) -> None:
+        self.stack.set_visible_child_name("editor")
+        files_mode = self.album.mode == "files"
+        self.save_button.set_sensitive(files_mode)
+        self.rip_button.set_sensitive(not files_mode and bool(self.album.tracks))
+        self.rip_button.set_visible(not files_mode)
+        self.save_button.set_visible(files_mode)
+
+    def set_album(self, album: Album) -> None:
+        self.album = album
+        self._updating = True
+        self.album_entry.set_text(album.album)
+        self.album_artist_entry.set_text(album.album_artist)
+        self.year_entry.set_text(album.year)
+        self.genre_entry.set_text(album.genre)
+        self.disc_spin.set_value(album.disc_number or 1)
+        self.disc_total_spin.set_value(album.disc_total or 1)
+        source = album.source or "Manual"
+        self.source_label.set_text(f"Source: {source}")
+        self._updating = False
+        self._rebuild_tracks()
+        self._refresh_cover()
+        self._refresh_preview()
+        subtitle = album.album or ("Files" if album.mode == "files" else "Untitled disc")
+        if album.album_artist:
+            subtitle = f"{album.album_artist} — {subtitle}"
+        self.window_title.set_subtitle(subtitle)
+        self._show_editor()
+
+    def _rebuild_tracks(self) -> None:
+        child = self.track_list.get_first_child()
+        while child:
+            nxt = child.get_next_sibling()
+            self.track_list.remove(child)
+            child = nxt
+        self._rows = []
+        for track in self.album.tracks:
+            row = TrackRow(track, self._refresh_preview, self._row_toggled)
+            self.track_list.append(row)
+            self._rows.append(row)
+
+    def _refresh_rows(self) -> None:
+        self._updating = True
+        for row in self._rows:
+            row.refresh()
+        self._updating = False
+        self._refresh_preview()
+
+    def _album_fields_changed(self, *_args) -> None:
+        if self._updating:
+            return
+        previous_artist = self.album.album_artist
+        self.album.album = self.album_entry.get_text()
+        self.album.album_artist = self.album_artist_entry.get_text()
+        self.album.year = self.year_entry.get_text()
+        self.album.genre = self.genre_entry.get_text()
+        self.album.disc_number = int(self.disc_spin.get_value())
+        self.album.disc_total = int(self.disc_total_spin.get_value())
+        if self.album.album_artist != previous_artist:
+            self.album.apply_album_artist_to_tracks(previous_artist)
+            self._refresh_rows()
+        self._refresh_preview()
+        subtitle = self.album.album or "Untitled"
+        if self.album.album_artist:
+            subtitle = f"{self.album.album_artist} — {subtitle}"
+        self.window_title.set_subtitle(subtitle)
+
+    def _toggle_all(self, button: Gtk.CheckButton) -> None:
+        active = button.get_active()
+        for track in self.album.tracks:
+            track.selected = active
+        self._refresh_rows()
+
+    def _row_toggled(self, row: TrackRow) -> None:
+        row.track.selected = row.check.get_active()
+
+    def _selected_tracks(self):
+        chosen = [t for t in self.album.tracks if t.selected]
+        return chosen or list(self.album.tracks)
+
+    def _refresh_preview(self) -> None:
+        fmt = FORMATS[self.format_dropdown.get_selected()][0]
+        if not self.album.tracks:
+            self.preview_label.set_text("")
+            return
+        preview = preview_path(self.settings.filename_pattern, self.album, fmt)
+        self.preview_label.set_text(str(self.settings.resolved_output_dir() / preview))
+
+    def _refresh_cover(self) -> None:
+        if not self.album.cover_bytes:
+            self.cover_picture.set_paintable(None)
+            return
+        try:
+            texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(self.album.cover_bytes))
+            self.cover_picture.set_paintable(texture)
+        except Exception:
+            self.cover_picture.set_paintable(None)
+
+    # ----- helpers -----
+
+    def helper_title_case(self) -> None:
+        apply_title_case(self.album, self._selected_tracks())
+        self.set_album(self.album)
+        self.toast("Applied title case")
+
+    def helper_swap(self) -> None:
+        swap_artist_title(self._selected_tracks())
+        self._refresh_rows()
+        self.toast("Swapped artist and title")
+
+    def helper_split(self) -> None:
+        changed = split_artist_title(self._selected_tracks())
+        self._refresh_rows()
+        self.toast(f"Split {changed} track titles")
+
+    def helper_copy_artist(self) -> None:
+        copy_album_artist(self.album, self._selected_tracks())
+        self._refresh_rows()
+        self.toast("Copied album artist to tracks")
+
+    def helper_guess(self) -> None:
+        apply_filename_guesses(self.album)
+        self._refresh_rows()
+        self.toast("Guessed tags from filenames")
+
+    def apply_bulk(self) -> None:
+        field = "artist" if self.bulk_field.get_selected() == 0 else "title"
+        set_field(self._selected_tracks(), field, self.bulk_value.get_text())
+        self._refresh_rows()
+        self.toast(f"Updated {field} on selected tracks")
+
+    # ----- loading -----
+
+    def load_fake_disc(self) -> None:
+        self.toc = fake_toc()
+        self.matches = fake_matches()
+        self.drive = get_drive(fake=True, toc=self.toc)
+        self.set_album(fake_album())
+        self.toast("Loaded demo disc — edit any field, then rip or save")
+
+    def load_disc(self) -> None:
+        if self.fake_disc:
+            self.load_fake_disc()
+            return
+        self.toast("Reading disc…")
+
+        def worker():
+            try:
+                device = default_device(self.settings.device)
+                drive = get_drive(False)
+                toc = drive.read_toc(device)
+                matches = []
+                lookup_error = ""
+                try:
+                    matches = lookup_disc(toc, contact=self.settings.contact_email)
+                except MetadataError as exc:
+                    lookup_error = str(exc)
+                album = toc.to_album()
+                if matches:
+                    try:
+                        album = apply_match(matches[0], toc, contact=self.settings.contact_email)
+                    except Exception as exc:
+                        lookup_error = str(exc)
+                        album = toc.to_album()
+                GLib.idle_add(self._disc_loaded, drive, toc, matches, album, lookup_error)
+            except DriveError as exc:
+                GLib.idle_add(self._load_failed, str(exc))
+            except Exception as exc:
+                GLib.idle_add(self._load_failed, str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _disc_loaded(self, drive, toc, matches, album, lookup_error) -> None:
+        self.drive = drive
+        self.toc = toc
+        self.matches = matches
+        self.set_album(album)
+        if lookup_error:
+            self.toast(f"Loaded disc, metadata lookup failed: {lookup_error}")
+        elif not matches:
+            self.toast("Loaded disc. No metadata match — edit the tags yourself.")
+        elif len(matches) > 1:
+            self.toast(f"Found {len(matches)} matches")
+            self.show_match_picker()
+        else:
+            self.toast(f"Loaded {album.album or 'disc'}")
+
+    def _load_failed(self, message: str) -> None:
+        self.toast(message)
+        dialog = Adw.AlertDialog(heading="Could not load disc", body=message)
+        dialog.add_response("ok", "OK")
+        dialog.present(self)
+
+    def show_match_picker(self) -> None:
+        if not self.matches:
+            self.toast("No alternate releases to choose")
+            return
+        dialog = Adw.Dialog()
+        dialog.set_title("Choose a release")
+        dialog.set_content_width(560)
+        dialog.set_content_height(420)
+        toolbar = Adw.ToolbarView()
+        toolbar.add_top_bar(Adw.HeaderBar())
+        listbox = Gtk.ListBox()
+        listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        listbox.add_css_class("boxed-list")
+        for match in self.matches:
+            row = Gtk.ListBoxRow()
+            label = Gtk.Label(label=match.label(), xalign=0, wrap=True)
+            label.set_margin_top(8)
+            label.set_margin_bottom(8)
+            label.set_margin_start(10)
+            label.set_margin_end(10)
+            row.set_child(label)
+            listbox.append(row)
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_child(listbox)
+        scrolled.set_margin_top(8)
+        scrolled.set_margin_bottom(8)
+        scrolled.set_margin_start(12)
+        scrolled.set_margin_end(12)
+        toolbar.set_content(scrolled)
+        dialog.set_child(toolbar)
+
+        def on_activate(_box, row):
+            index = row.get_index()
+            dialog.close()
+            self._apply_match_index(index)
+
+        listbox.connect("row-activated", on_activate)
+        dialog.present(self)
+
+    def _apply_match_index(self, index: int) -> None:
+        if index < 0 or index >= len(self.matches) or self.toc is None:
+            return
+        match = self.matches[index]
+        if self.fake_disc:
+            album = fake_album()
+            if "Live" in match.title:
+                album.album = match.title
+                album.year = match.date
+                album.source = "Demo"
+            self.set_album(album)
+            return
+        self.toast("Loading release…")
+
+        def worker():
+            try:
+                album = apply_match(match, self.toc, contact=self.settings.contact_email)
+                GLib.idle_add(self.set_album, album)
+            except Exception as exc:
+                GLib.idle_add(self.toast, f"Could not load release: {exc}")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def open_files(self) -> None:
+        dialog = Gtk.FileDialog(title="Open audio files")
+        filt = Gtk.FileFilter()
+        filt.set_name("Audio")
+        for pattern in ("*.flac", "*.mp3", "*.ogg", "*.opus", "*.oga"):
+            filt.add_pattern(pattern)
+        store = Gio.ListStore.new(Gtk.FileFilter)
+        store.append(filt)
+        dialog.set_filters(store)
+        dialog.open_multiple(self, None, self._on_files_opened)
+
+    def _on_files_opened(self, dialog, result) -> None:
+        try:
+            files = dialog.open_multiple_finish(result)
+        except GLib.Error:
+            return
+        paths = []
+        for i in range(files.get_n_items()):
+            gfile = files.get_item(i)
+            if gfile and gfile.get_path():
+                paths.append(gfile.get_path())
+        if paths:
+            self._load_paths(paths)
+
+    def open_folder(self) -> None:
+        dialog = Gtk.FileDialog(title="Open album folder")
+        dialog.select_folder(self, None, self._on_folder_opened)
+
+    def _on_folder_opened(self, dialog, result) -> None:
+        try:
+            folder = dialog.select_folder_finish(result)
+        except GLib.Error:
+            return
+        if folder and folder.get_path():
+            try:
+                album = load_folder(folder.get_path())
+            except Exception as exc:
+                self.toast(f"Could not read folder: {exc}")
+                return
+            if not album.tracks:
+                self.toast("No FLAC, MP3, Ogg, or Opus files in that folder")
+                return
+            self.matches = []
+            self.toc = None
+            self.set_album(album)
+            self.toast(f"Opened {len(album.tracks)} files")
+
+    def _load_paths(self, paths: list[str]) -> None:
+        try:
+            album = load_files(paths)
+        except Exception as exc:
+            self.toast(f"Could not read files: {exc}")
+            return
+        self.matches = []
+        self.toc = None
+        self.set_album(album)
+        self.toast(f"Opened {len(album.tracks)} files")
+
+    def choose_cover(self) -> None:
+        dialog = Gtk.FileDialog(title="Choose cover image")
+        dialog.open(self, None, self._on_cover_opened)
+
+    def _on_cover_opened(self, dialog, result) -> None:
+        try:
+            gfile = dialog.open_finish(result)
+        except GLib.Error:
+            return
+        path = gfile.get_path() if gfile else None
+        if not path:
+            return
+        data = Path(path).read_bytes()
+        self.album.cover_bytes = data
+        self.album.cover_mime = detect_mime(data)
+        self._refresh_cover()
+
+    def clear_cover(self) -> None:
+        self.album.cover_bytes = None
+        self._refresh_cover()
+
+    # ----- save / rip -----
+
+    def save_tags(self) -> None:
+        if self.album.mode != "files":
+            self.toast("Tags are written when you rip. Open files to save tags in place.")
+            return
+        try:
+            count = save_album_tags(self.album)
+        except Exception as exc:
+            self.toast(f"Could not save tags: {exc}")
+            return
+        self.toast(f"Saved tags to {count} files")
+
+    def start_rip(self) -> None:
+        if self.album.mode == "files":
+            self.save_tags()
+            return
+        if not self.album.tracks:
+            self.toast("Load a disc first")
+            return
+        if self.rip_job:
+            return
+        fmt = FORMATS[self.format_dropdown.get_selected()][0]
+        self.settings.format = fmt
+        save_settings(self.settings)
+        device = self.toc.device if self.toc else default_device(self.settings.device)
+        self.rip_job = RipJob(self.drive, self.album, self.settings, device, fmt=fmt)
+        self.progress.set_visible(True)
+        self.progress.set_fraction(0)
+        self.progress.set_text("Starting…")
+        self.cancel_button.set_visible(True)
+        self.rip_button.set_sensitive(False)
+
+        def worker():
+            result = self.rip_job.run(self._rip_progress)
+            GLib.idle_add(self._rip_finished, result)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _rip_progress(self, index, total, frac, message) -> None:
+        overall = ((index - 1) + frac) / max(total, 1)
+        GLib.idle_add(self._update_progress, overall, f"{message}  ({index}/{total})")
+        GLib.idle_add(self._refresh_rows)
+
+    def _update_progress(self, fraction: float, text: str) -> None:
+        self.progress.set_fraction(fraction)
+        self.progress.set_text(text)
+
+    def cancel_rip(self) -> None:
+        if self.rip_job:
+            self.rip_job.cancel()
+            self.toast("Cancelling…")
+
+    def _rip_finished(self, result) -> None:
+        self.rip_job = None
+        self.cancel_button.set_visible(False)
+        self.rip_button.set_sensitive(True)
+        self._refresh_rows()
+        if result.cancelled:
+            self.progress.set_text("Cancelled")
+            self.toast("Rip cancelled")
+            return
+        if result.error:
+            self.progress.set_text("Failed")
+            self.toast(result.error)
+            dialog = Adw.AlertDialog(heading="Rip failed", body=result.error)
+            dialog.add_response("ok", "OK")
+            dialog.present(self)
+            return
+        self.progress.set_fraction(1)
+        self.progress.set_text(f"Wrote {len(result.written)} tracks")
+        self.toast(f"Ripped {len(result.written)} tracks")
+
+    # ----- preferences -----
+
+    def show_preferences(self) -> None:
+        prefs = Adw.PreferencesWindow(transient_for=self, modal=True)
+        prefs.set_title("Preferences")
+        page = Adw.PreferencesPage(title="Output", icon_name="folder-music-symbolic")
+        group = Adw.PreferencesGroup(title="Files")
+
+        folder_row = Adw.ActionRow(title="Output folder", subtitle=str(self.settings.resolved_output_dir()))
+        folder_btn = Gtk.Button(label="Choose…")
+        folder_btn.set_valign(Gtk.Align.CENTER)
+        folder_btn.connect("clicked", lambda *_: self._choose_output_folder(folder_row))
+        folder_row.add_suffix(folder_btn)
+        group.add(folder_row)
+
+        pattern_row = Adw.EntryRow(title="Filename pattern")
+        pattern_row.set_text(self.settings.filename_pattern)
+        group.add(pattern_row)
+
+        format_row = Adw.ComboRow(title="Default format")
+        format_row.set_model(Gtk.StringList.new([label for _, label in FORMATS]))
+        format_row.set_selected(next((i for i, (key, _) in enumerate(FORMATS) if key == self.settings.format), 0))
+        group.add(format_row)
+
+        overwrite = Adw.SwitchRow(title="Overwrite existing files")
+        overwrite.set_active(self.settings.overwrite)
+        group.add(overwrite)
+
+        eject = Adw.SwitchRow(title="Eject disc after rip")
+        eject.set_active(self.settings.eject_after_rip)
+        group.add(eject)
+        page.add(group)
+
+        device_group = Adw.PreferencesGroup(title="Drive and lookup")
+        device_row = Adw.EntryRow(title="CD device")
+        device_row.set_text(self.settings.device or default_device())
+        device_group.add(device_row)
+        email_row = Adw.EntryRow(title="Contact email for metadata services")
+        email_row.set_text(self.settings.contact_email)
+        device_group.add(email_row)
+        page.add(device_group)
+
+        quality = Adw.PreferencesGroup(title="Encoding")
+        flac_row = Adw.SpinRow.new_with_range(0, 8, 1)
+        flac_row.set_title("FLAC compression")
+        flac_row.set_value(self.settings.flac_compression)
+        quality.add(flac_row)
+        mp3_row = Adw.SpinRow.new_with_range(0, 9, 1)
+        mp3_row.set_title("MP3 VBR quality (0 is best)")
+        mp3_row.set_value(self.settings.mp3_quality)
+        quality.add(mp3_row)
+        vorbis_row = Adw.SpinRow.new_with_range(-1, 10, 1)
+        vorbis_row.set_title("Ogg Vorbis quality")
+        vorbis_row.set_value(self.settings.vorbis_quality)
+        quality.add(vorbis_row)
+        opus_row = Adw.SpinRow.new_with_range(64, 256, 8)
+        opus_row.set_title("Opus bitrate (kbps)")
+        opus_row.set_value(self.settings.opus_bitrate)
+        quality.add(opus_row)
+        page.add(quality)
+        prefs.add(page)
+
+        def on_close(*_args):
+            self.settings.filename_pattern = pattern_row.get_text() or self.settings.filename_pattern
+            self.settings.format = FORMATS[format_row.get_selected()][0]
+            self.settings.overwrite = overwrite.get_active()
+            self.settings.eject_after_rip = eject.get_active()
+            self.settings.device = device_row.get_text().strip()
+            self.settings.contact_email = email_row.get_text().strip() or "tagrip@localhost"
+            self.settings.flac_compression = int(flac_row.get_value())
+            self.settings.mp3_quality = int(mp3_row.get_value())
+            self.settings.vorbis_quality = int(vorbis_row.get_value())
+            self.settings.opus_bitrate = int(opus_row.get_value())
+            save_settings(self.settings)
+            self.format_dropdown.set_selected(format_row.get_selected())
+            self._refresh_preview()
+
+        prefs.connect("close-request", on_close)
+        prefs.present()
+
+    def _choose_output_folder(self, row: Adw.ActionRow) -> None:
+        dialog = Gtk.FileDialog(title="Choose output folder")
+
+        def done(dlg, result):
+            try:
+                folder = dlg.select_folder_finish(result)
+            except GLib.Error:
+                return
+            if folder and folder.get_path():
+                self.settings.output_dir = folder.get_path()
+                row.set_subtitle(folder.get_path())
+                save_settings(self.settings)
+                self._refresh_preview()
+
+        dialog.select_folder(self, None, done)
+
+    def toast(self, message: str) -> None:
+        self.toast_overlay.add_toast(Adw.Toast(title=message, timeout=3))
+
+    def _on_close(self, *_args) -> bool:
+        self.settings.window_width = self.get_width()
+        self.settings.window_height = self.get_height()
+        save_settings(self.settings)
+        return False

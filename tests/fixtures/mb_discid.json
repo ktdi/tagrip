@@ -1,0 +1,827 @@
+{
+  "id": "TqvKjMu7dMliSfmVEBtrL7sBSno-",
+  "offset-count": 15,
+  "offsets": [
+    150,
+    17510,
+    33275,
+    45910,
+    57805,
+    78310,
+    94650,
+    109580,
+    132010,
+    149160,
+    165115,
+    177710,
+    203325,
+    215555,
+    235590
+  ],
+  "releases": [
+    {
+      "id": "07090529-0fbf-4bd3-adc4-fe627343976d",
+      "title": "Don\u2019t Give Me Names",
+      "date": "2000-05-02",
+      "country": "XE",
+      "status": "Official",
+      "barcode": "743217522421",
+      "artist-credit": [
+        {
+          "name": "Guano Apes",
+          "joinphrase": "",
+          "artist": {
+            "disambiguation": "",
+            "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+            "name": "Guano Apes",
+            "sort-name": "Guano Apes",
+            "country": "DE",
+            "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+            "type": "Group"
+          }
+        }
+      ],
+      "release-group": {
+        "title": "Don\u2019t Give Me Names",
+        "primary-type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+        "primary-type": "Album",
+        "id": "9a3641db-6324-3db1-a406-075a2336e8bb",
+        "secondary-type-ids": [],
+        "first-release-date": "2000-05-02",
+        "secondary-types": [],
+        "artist-credit": [
+          {
+            "artist": {
+              "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+              "disambiguation": "",
+              "name": "Guano Apes",
+              "country": "DE",
+              "sort-name": "Guano Apes",
+              "type": "Group",
+              "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd"
+            },
+            "joinphrase": "",
+            "name": "Guano Apes"
+          }
+        ],
+        "disambiguation": ""
+      },
+      "media": [
+        {
+          "discs": [
+            {
+              "sectors": 260165,
+              "offset-count": 15,
+              "offsets": [
+                150,
+                17527,
+                33399,
+                46186,
+                58233,
+                78890,
+                95382,
+                110464,
+                133046,
+                150348,
+                166455,
+                179202,
+                204519,
+                216843,
+                237030
+              ],
+              "id": "4QErGPmWoXZEA8ztu4.c2aApaUA-"
+            },
+            {
+              "offsets": [
+                150,
+                17510,
+                33275,
+                45910,
+                57805,
+                78310,
+                94650,
+                109580,
+                132010,
+                149160,
+                165115,
+                177710,
+                203325,
+                215555,
+                235590
+              ],
+              "id": "TqvKjMu7dMliSfmVEBtrL7sBSno-",
+              "offset-count": 15,
+              "sectors": 258725
+            },
+            {
+              "id": "V_X6KyyJXpCGI6KuicNFrBuko08-",
+              "offsets": [
+                150,
+                17510,
+                33275,
+                45910,
+                57805,
+                78310,
+                94650,
+                109580,
+                132010,
+                149160,
+                165115,
+                177710,
+                203325,
+                215555,
+                235590
+              ],
+              "offset-count": 15,
+              "sectors": 258875
+            }
+          ],
+          "format-id": "8759db4e-8451-33c0-8a8f-05e5f95f192e",
+          "format": "HDCD",
+          "track-offset": 0,
+          "position": 1,
+          "id": "6eaa4426-14ac-3752-af92-f57b000fe2fb",
+          "tracks": [
+            {
+              "recording": {
+                "disambiguation": "",
+                "length": 230573,
+                "artist-credit": [
+                  {
+                    "joinphrase": "",
+                    "artist": {
+                      "sort-name": "Guano Apes",
+                      "country": "DE",
+                      "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                      "type": "Group",
+                      "disambiguation": "",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "name": "Guano Apes"
+                    },
+                    "name": "Guano Apes"
+                  }
+                ],
+                "video": false,
+                "first-release-date": "2000-05-02",
+                "id": "95042c0a-5b64-4f61-ba75-2a1be26466d3",
+                "title": "Innocent Greed"
+              },
+              "artist-credit": [
+                {
+                  "artist": {
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "disambiguation": "",
+                    "name": "Guano Apes",
+                    "country": "DE",
+                    "sort-name": "Guano Apes",
+                    "type": "Group",
+                    "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd"
+                  },
+                  "joinphrase": "",
+                  "name": "Guano Apes"
+                }
+              ],
+              "number": "1",
+              "length": 231466,
+              "id": "2d691f20-c454-3b08-a533-803c32221fac",
+              "position": 1,
+              "title": "Innocent Greed"
+            },
+            {
+              "length": 210200,
+              "number": "2",
+              "recording": {
+                "id": "f987b1c3-fc48-4466-9323-3bdcff6cba24",
+                "title": "No Speech",
+                "first-release-date": "2000-05-02",
+                "video": false,
+                "artist-credit": [
+                  {
+                    "joinphrase": "",
+                    "artist": {
+                      "type": "Group",
+                      "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                      "country": "DE",
+                      "sort-name": "Guano Apes",
+                      "name": "Guano Apes",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "disambiguation": ""
+                    },
+                    "name": "Guano Apes"
+                  }
+                ],
+                "length": 210266,
+                "disambiguation": ""
+              },
+              "artist-credit": [
+                {
+                  "artist": {
+                    "sort-name": "Guano Apes",
+                    "country": "DE",
+                    "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                    "type": "Group",
+                    "disambiguation": "",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "name": "Guano Apes"
+                  },
+                  "joinphrase": "",
+                  "name": "Guano Apes"
+                }
+              ],
+              "title": "No Speech",
+              "position": 2,
+              "id": "96f3e8e1-8642-3be9-9979-d7b2f9a87f46"
+            },
+            {
+              "artist-credit": [
+                {
+                  "artist": {
+                    "name": "Guano Apes",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "disambiguation": "",
+                    "type": "Group",
+                    "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                    "country": "DE",
+                    "sort-name": "Guano Apes"
+                  },
+                  "joinphrase": "",
+                  "name": "Guano Apes"
+                }
+              ],
+              "recording": {
+                "artist-credit": [
+                  {
+                    "name": "Guano Apes",
+                    "joinphrase": "",
+                    "artist": {
+                      "sort-name": "Guano Apes",
+                      "country": "DE",
+                      "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                      "type": "Group",
+                      "disambiguation": "",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "name": "Guano Apes"
+                    }
+                  }
+                ],
+                "disambiguation": "",
+                "length": 169133,
+                "title": "Big in Japan",
+                "id": "a0815e45-4337-4dac-a1f2-9b4b94516b54",
+                "first-release-date": "2000-04-03",
+                "video": false
+              },
+              "number": "3",
+              "length": 168466,
+              "position": 3,
+              "id": "483d8837-0f63-3caa-903a-0511967f96c1",
+              "title": "Big in Japan"
+            },
+            {
+              "title": "Money & Milk",
+              "position": 4,
+              "id": "aa107337-3e2d-3d7c-b762-e06b9d925e64",
+              "length": 158600,
+              "number": "4",
+              "artist-credit": [
+                {
+                  "artist": {
+                    "name": "Guano Apes",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "disambiguation": "",
+                    "type": "Group",
+                    "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                    "country": "DE",
+                    "sort-name": "Guano Apes"
+                  },
+                  "joinphrase": "",
+                  "name": "Guano Apes"
+                }
+              ],
+              "recording": {
+                "id": "26a688d6-e7f1-419e-9528-7581f36bf776",
+                "title": "Money & Milk",
+                "first-release-date": "2000-05-02",
+                "video": false,
+                "artist-credit": [
+                  {
+                    "name": "Guano Apes",
+                    "joinphrase": "",
+                    "artist": {
+                      "name": "Guano Apes",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "disambiguation": "",
+                      "type": "Group",
+                      "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                      "country": "DE",
+                      "sort-name": "Guano Apes"
+                    }
+                  }
+                ],
+                "length": 158555,
+                "disambiguation": ""
+              }
+            },
+            {
+              "title": "Living in a Lie",
+              "id": "de493f68-8090-3839-a6bf-f90dc49dd60d",
+              "position": 5,
+              "length": 273400,
+              "number": "5",
+              "recording": {
+                "title": "Living in a Lie",
+                "id": "8664d10b-72e6-436d-bbeb-b9926cdc97c2",
+                "video": false,
+                "first-release-date": "2000-05-02",
+                "artist-credit": [
+                  {
+                    "name": "Guano Apes",
+                    "artist": {
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "disambiguation": "",
+                      "name": "Guano Apes",
+                      "country": "DE",
+                      "sort-name": "Guano Apes",
+                      "type": "Group",
+                      "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd"
+                    },
+                    "joinphrase": ""
+                  }
+                ],
+                "length": 273333,
+                "disambiguation": ""
+              },
+              "artist-credit": [
+                {
+                  "joinphrase": "",
+                  "artist": {
+                    "name": "Guano Apes",
+                    "disambiguation": "",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                    "type": "Group",
+                    "sort-name": "Guano Apes",
+                    "country": "DE"
+                  },
+                  "name": "Guano Apes"
+                }
+              ]
+            },
+            {
+              "title": "D\u00f6del Up",
+              "id": "4b132247-9c1a-3f18-93b0-9fd6cf92d27d",
+              "position": 6,
+              "length": 217866,
+              "number": "6",
+              "recording": {
+                "id": "37d0fabb-b4dd-4d8f-910c-d8e780fa2c74",
+                "title": "D\u00f6del Up",
+                "first-release-date": "2000-05-02",
+                "video": false,
+                "artist-credit": [
+                  {
+                    "joinphrase": "",
+                    "artist": {
+                      "type": "Group",
+                      "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                      "country": "DE",
+                      "sort-name": "Guano Apes",
+                      "name": "Guano Apes",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "disambiguation": ""
+                    },
+                    "name": "Guano Apes"
+                  }
+                ],
+                "disambiguation": "",
+                "length": 217933
+              },
+              "artist-credit": [
+                {
+                  "joinphrase": "",
+                  "artist": {
+                    "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                    "type": "Group",
+                    "sort-name": "Guano Apes",
+                    "country": "DE",
+                    "name": "Guano Apes",
+                    "disambiguation": "",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+                  },
+                  "name": "Guano Apes"
+                }
+              ]
+            },
+            {
+              "title": "I Want It",
+              "id": "4f30a363-02cd-3a68-bcf4-a12ddc9c3bfc",
+              "position": 7,
+              "number": "7",
+              "artist-credit": [
+                {
+                  "artist": {
+                    "country": "DE",
+                    "sort-name": "Guano Apes",
+                    "type": "Group",
+                    "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "disambiguation": "",
+                    "name": "Guano Apes"
+                  },
+                  "joinphrase": "",
+                  "name": "Guano Apes"
+                }
+              ],
+              "recording": {
+                "video": false,
+                "first-release-date": "2000-05-02",
+                "title": "I Want It",
+                "id": "99e70ae0-89a3-42d6-9687-ad78f61b720d",
+                "disambiguation": "",
+                "length": 199133,
+                "artist-credit": [
+                  {
+                    "name": "Guano Apes",
+                    "artist": {
+                      "name": "Guano Apes",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "disambiguation": "",
+                      "type": "Group",
+                      "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                      "country": "DE",
+                      "sort-name": "Guano Apes"
+                    },
+                    "joinphrase": ""
+                  }
+                ]
+              },
+              "length": 199066
+            },
+            {
+              "length": 299066,
+              "artist-credit": [
+                {
+                  "artist": {
+                    "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                    "type": "Group",
+                    "sort-name": "Guano Apes",
+                    "country": "DE",
+                    "name": "Guano Apes",
+                    "disambiguation": "",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+                  },
+                  "joinphrase": "",
+                  "name": "Guano Apes"
+                }
+              ],
+              "recording": {
+                "length": 299066,
+                "disambiguation": "",
+                "artist-credit": [
+                  {
+                    "joinphrase": "",
+                    "artist": {
+                      "country": "DE",
+                      "sort-name": "Guano Apes",
+                      "type": "Group",
+                      "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "disambiguation": "",
+                      "name": "Guano Apes"
+                    },
+                    "name": "Guano Apes"
+                  }
+                ],
+                "video": false,
+                "first-release-date": "2000-05-02",
+                "title": "Heaven",
+                "id": "1f8e3771-a70c-470d-a887-d5bb96a94dde"
+              },
+              "number": "8",
+              "id": "f25dec49-776a-3e76-a85b-d22f352cf942",
+              "position": 8,
+              "title": "Heaven"
+            },
+            {
+              "title": "Mine All Mine",
+              "id": "746beb79-62b0-348a-b1e4-9cff917875ca",
+              "position": 9,
+              "number": "9",
+              "artist-credit": [
+                {
+                  "artist": {
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "disambiguation": "",
+                    "name": "Guano Apes",
+                    "country": "DE",
+                    "sort-name": "Guano Apes",
+                    "type": "Group",
+                    "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd"
+                  },
+                  "joinphrase": "",
+                  "name": "Guano Apes"
+                }
+              ],
+              "recording": {
+                "length": 228666,
+                "disambiguation": "",
+                "artist-credit": [
+                  {
+                    "artist": {
+                      "disambiguation": "",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "name": "Guano Apes",
+                      "sort-name": "Guano Apes",
+                      "country": "DE",
+                      "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                      "type": "Group"
+                    },
+                    "joinphrase": "",
+                    "name": "Guano Apes"
+                  }
+                ],
+                "video": false,
+                "first-release-date": "2000-05-02",
+                "id": "e51130d5-2151-4eb6-b874-b6334ad839e2",
+                "title": "Mine All Mine"
+              },
+              "length": 228666
+            },
+            {
+              "number": "10",
+              "artist-credit": [
+                {
+                  "name": "Guano Apes",
+                  "artist": {
+                    "disambiguation": "",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "name": "Guano Apes",
+                    "sort-name": "Guano Apes",
+                    "country": "DE",
+                    "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                    "type": "Group"
+                  },
+                  "joinphrase": ""
+                }
+              ],
+              "recording": {
+                "disambiguation": "",
+                "length": 212884,
+                "artist-credit": [
+                  {
+                    "name": "Guano Apes",
+                    "artist": {
+                      "sort-name": "Guano Apes",
+                      "country": "DE",
+                      "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                      "type": "Group",
+                      "disambiguation": "",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "name": "Guano Apes"
+                    },
+                    "joinphrase": ""
+                  }
+                ],
+                "video": false,
+                "first-release-date": "2000-05-02",
+                "id": "f4db8da8-62fd-43ea-872a-55a40efd583e",
+                "title": "Too Close to Leave"
+              },
+              "length": 212733,
+              "title": "Too Close to Leave",
+              "id": "e3724884-b92e-3eaf-8f69-ef0b4d8f96f6",
+              "position": 10
+            },
+            {
+              "title": "Gogan",
+              "id": "cc165c8f-36a4-37bb-a933-730fe76d6c59",
+              "position": 11,
+              "number": "11",
+              "recording": {
+                "artist-credit": [
+                  {
+                    "artist": {
+                      "disambiguation": "",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "name": "Guano Apes",
+                      "sort-name": "Guano Apes",
+                      "country": "DE",
+                      "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                      "type": "Group"
+                    },
+                    "joinphrase": "",
+                    "name": "Guano Apes"
+                  }
+                ],
+                "disambiguation": "",
+                "length": 167733,
+                "title": "Gogan",
+                "id": "218dc3ad-2c7f-40b5-b912-887928c46810",
+                "video": false,
+                "first-release-date": "2000-05-02"
+              },
+              "artist-credit": [
+                {
+                  "name": "Guano Apes",
+                  "joinphrase": "",
+                  "artist": {
+                    "sort-name": "Guano Apes",
+                    "country": "DE",
+                    "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                    "type": "Group",
+                    "disambiguation": "",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "name": "Guano Apes"
+                  }
+                }
+              ],
+              "length": 167933
+            },
+            {
+              "title": "Anne Claire",
+              "position": 12,
+              "id": "6618028f-428c-3275-8a4a-67aa3acd4ab9",
+              "length": 341533,
+              "number": "12",
+              "artist-credit": [
+                {
+                  "name": "Guano Apes",
+                  "joinphrase": "",
+                  "artist": {
+                    "sort-name": "Guano Apes",
+                    "country": "DE",
+                    "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                    "type": "Group",
+                    "disambiguation": "",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "name": "Guano Apes"
+                  }
+                }
+              ],
+              "recording": {
+                "artist-credit": [
+                  {
+                    "joinphrase": "",
+                    "artist": {
+                      "name": "Guano Apes",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "disambiguation": "",
+                      "type": "Group",
+                      "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                      "country": "DE",
+                      "sort-name": "Guano Apes"
+                    },
+                    "name": "Guano Apes"
+                  }
+                ],
+                "disambiguation": "",
+                "length": 337400,
+                "id": "59186c4a-9463-4cfb-9a3d-3e161e9c65a6",
+                "title": "Anne Claire",
+                "first-release-date": "2000-05-02",
+                "video": false
+              }
+            },
+            {
+              "length": 163066,
+              "recording": {
+                "video": false,
+                "first-release-date": "2000-05-02",
+                "title": "Ain\u2019t Got Time",
+                "id": "8bcda8b6-9724-4d90-abbf-c4103d1f3b85",
+                "length": 161000,
+                "disambiguation": "",
+                "artist-credit": [
+                  {
+                    "artist": {
+                      "type": "Group",
+                      "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                      "country": "DE",
+                      "sort-name": "Guano Apes",
+                      "name": "Guano Apes",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "disambiguation": ""
+                    },
+                    "joinphrase": "",
+                    "name": "Guano Apes"
+                  }
+                ]
+              },
+              "artist-credit": [
+                {
+                  "joinphrase": "",
+                  "artist": {
+                    "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                    "type": "Group",
+                    "sort-name": "Guano Apes",
+                    "country": "DE",
+                    "name": "Guano Apes",
+                    "disambiguation": "",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+                  },
+                  "name": "Guano Apes"
+                }
+              ],
+              "number": "13",
+              "id": "69337c37-6775-3266-8e78-1dbe3efa9e12",
+              "position": 13,
+              "title": "Ain\u2019t Got Time"
+            },
+            {
+              "position": 14,
+              "id": "30eebf3f-e212-35b8-9f05-54fcd8f16b2e",
+              "title": "Living in a Lie (unplugged)",
+              "recording": {
+                "video": false,
+                "first-release-date": "2000-05-02",
+                "title": "Living in a Lie (unplugged)",
+                "id": "375537ed-4ad6-4d55-906a-7ff423823234",
+                "disambiguation": "",
+                "length": 267133,
+                "artist-credit": [
+                  {
+                    "name": "Guano Apes",
+                    "joinphrase": "",
+                    "artist": {
+                      "type": "Group",
+                      "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                      "country": "DE",
+                      "sort-name": "Guano Apes",
+                      "name": "Guano Apes",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "disambiguation": ""
+                    }
+                  }
+                ]
+              },
+              "artist-credit": [
+                {
+                  "artist": {
+                    "disambiguation": "",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "name": "Guano Apes",
+                    "sort-name": "Guano Apes",
+                    "country": "DE",
+                    "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                    "type": "Group"
+                  },
+                  "joinphrase": "",
+                  "name": "Guano Apes"
+                }
+              ],
+              "number": "14",
+              "length": 267133
+            },
+            {
+              "length": 310466,
+              "artist-credit": [
+                {
+                  "name": "Guano Apes",
+                  "joinphrase": "",
+                  "artist": {
+                    "disambiguation": "",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "name": "Guano Apes",
+                    "sort-name": "Guano Apes",
+                    "country": "DE",
+                    "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd",
+                    "type": "Group"
+                  }
+                }
+              ],
+              "recording": {
+                "length": 308400,
+                "disambiguation": "",
+                "artist-credit": [
+                  {
+                    "joinphrase": "",
+                    "artist": {
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "disambiguation": "",
+                      "name": "Guano Apes",
+                      "country": "DE",
+                      "sort-name": "Guano Apes",
+                      "type": "Group",
+                      "id": "66da25f9-1534-4dd1-b88c-718bc24e1ccd"
+                    },
+                    "name": "Guano Apes"
+                  }
+                ],
+                "video": false,
+                "first-release-date": "2000-05-02",
+                "id": "680d7037-1cab-403c-88a6-36e93d82fded",
+                "title": "Anne Claire (unplugged)"
+              },
+              "number": "15",
+              "id": "8095567f-e47b-3d2b-830d-b8150ae42324",
+              "position": 15,
+              "title": "Anne Claire (unplugged)"
+            }
+          ],
+          "track-count": 15,
+          "title": ""
+        }
+      ]
+    }
+  ]
+}
