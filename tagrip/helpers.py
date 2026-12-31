@@ -170,6 +170,9 @@ def apply_audiobook_output_defaults(settings) -> bool:
     if settings.opus_bitrate >= 160:
         settings.opus_bitrate = SPEECH_OPUS_BITRATE
         changed = True
+    if getattr(settings, "rip_mode", "secure") != "fast":
+        settings.rip_mode = "fast"
+        changed = True
     return changed
 
 

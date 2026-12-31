@@ -25,6 +25,7 @@ def test_load_missing_settings_returns_defaults(tmp_path: Path):
     assert loaded.format == "flac"
     assert loaded.disc_type == "music"
     assert loaded.auto_lookup is False
+    assert loaded.rip_mode == "secure"
     assert "{albumartist}" in loaded.filename_pattern
     assert loaded.resolved_output_dir().name == "Music"
 
@@ -55,6 +56,24 @@ def test_legacy_custom_pattern_becomes_custom_mode(tmp_path: Path):
     loaded = load_settings(path)
     assert loaded.disc_type == "custom"
     assert loaded.effective_pattern() == "{artist}/{title}"
+
+
+def test_rip_mode_roundtrip(tmp_path: Path):
+    path = tmp_path / "settings.json"
+    settings = Settings(output_dir=str(tmp_path / "Music"), disc_type="audiobook", rip_mode="secure")
+    save_settings(settings, path)
+    loaded = load_settings(path)
+    assert loaded.rip_mode == "secure"
+
+
+def test_legacy_audiobook_settings_default_to_fast(tmp_path: Path):
+    path = tmp_path / "settings.json"
+    path.write_text(
+        json.dumps({"output_dir": str(tmp_path / "Music"), "disc_type": "audiobook"}),
+        encoding="utf-8",
+    )
+    loaded = load_settings(path)
+    assert loaded.rip_mode == "fast"
 
 
 def test_legacy_default_pattern_stays_music(tmp_path: Path):

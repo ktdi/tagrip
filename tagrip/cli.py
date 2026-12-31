@@ -31,6 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
     rip.add_argument("--format", choices=["flac", "mp3", "ogg", "opus"], default="")
     rip.add_argument("--output", default="")
     rip.add_argument("--lookup", action="store_true", help="Look up metadata online before ripping")
+    rip.add_argument("--rip-mode", choices=["fast", "secure"], default="", help="Fast or Secure ripping")
 
     tag = sub.add_parser("tag", help="Re-save tags in a folder of audio files")
     tag.add_argument("folder")
@@ -103,6 +104,8 @@ def cmd_rip(args, settings) -> int:
         settings.format = args.format
     if args.output:
         settings.output_dir = args.output
+    if getattr(args, "rip_mode", ""):
+        settings.rip_mode = args.rip_mode
     want_lookup = bool(args.lookup or settings.auto_lookup)
     if args.fake_disc:
         drive = get_drive(True)

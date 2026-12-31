@@ -77,11 +77,13 @@ def test_audiobook_defaults_set_genre_and_speech_opus():
     assert apply_audiobook_output_defaults(settings) is True
     assert settings.format == "opus"
     assert settings.opus_bitrate == 48
+    assert settings.rip_mode == "fast"
 
-    already = Settings(format="mp3", opus_bitrate=96)
+    already = Settings(format="mp3", opus_bitrate=96, rip_mode="fast")
     assert apply_audiobook_output_defaults(already) is False
     assert already.format == "mp3"
     assert already.opus_bitrate == 96
+    assert already.rip_mode == "fast"
 
 
 def test_preserve_album_fields_keeps_identity_for_next_disc():

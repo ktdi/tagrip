@@ -10,12 +10,14 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import wave
 from pathlib import Path
 from typing import Callable, Optional, Protocol
 
 from .discid import freedb_disc_id, musicbrainz_disc_id, toc_query_string
 from .models import DiscTOC
+from .rip_modes import cdparanoia_command, format_rip_speed, reading_progress_message
 
 ProgressCallback = Callable[[float, str], None]
 
@@ -38,6 +40,8 @@ class DiscDrive(Protocol):
         dest_wav: Path,
         progress: Optional[ProgressCallback] = None,
         cancel: Optional[threading.Event] = None,
+        mode: str = "secure",
+        duration_seconds: float = 0.0,
     ) -> None:
         ...
 
@@ -170,11 +174,13 @@ class RealDrive:
         dest_wav: Path,
         progress: Optional[ProgressCallback] = None,
         cancel: Optional[threading.Event] = None,
+        mode: str = "secure",
+        duration_seconds: float = 0.0,
     ) -> None:
         if not shutil.which("cdparanoia"):
             raise DriveError("cdparanoia is not installed. Install the cdparanoia package.")
         dest_wav.parent.mkdir(parents=True, exist_ok=True)
-        cmd = ["cdparanoia", "-d", device, "-e", str(track_number), str(dest_wav)]
+        cmd = cdparanoia_command(device, track_number, dest_wav, mode)
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.DEVNULL,
@@ -184,6 +190,8 @@ class RealDrive:
         sector_re = re.compile(r"@\s*(\d+)")
         start_sector = None
         last_sector = None
+        length_sectors = max(1, int(round(duration_seconds * 75))) if duration_seconds else 0
+        started = time.monotonic()
         assert proc.stderr is not None
         try:
             for line in proc.stderr:
@@ -197,11 +205,17 @@ class RealDrive:
                         start_sector = sector
                     last_sector = sector
                     if progress and start_sector is not None and last_sector is not None:
-                        # cdparanoia does not always report the end sector up front;
-                        # keep the UI moving with a bounded estimate.
                         span = max(1, last_sector - start_sector)
-                        frac = min(0.95, span / (span + 2000))
-                        progress(frac, f"Reading track {track_number}")
+                        if length_sectors:
+                            frac = min(0.99, span / length_sectors)
+                        else:
+                            # cdparanoia does not always report the end sector up front;
+                            # keep the UI moving with a bounded estimate.
+                            frac = min(0.95, span / (span + 2000))
+                        elapsed = max(0.001, time.monotonic() - started)
+                        audio_seconds = frac * duration_seconds if duration_seconds else span / 75
+                        speed = format_rip_speed(audio_seconds, elapsed)
+                        progress(frac, reading_progress_message(track_number, speed))
             code = proc.wait()
         finally:
             if proc.poll() is None:
@@ -212,7 +226,10 @@ class RealDrive:
         if code != 0 or not dest_wav.exists():
             raise DriveError(f"cdparanoia failed while ripping track {track_number}.")
         if progress:
-            progress(1.0, f"Read track {track_number}")
+            elapsed = max(0.001, time.monotonic() - started)
+            audio_seconds = duration_seconds or ((last_sector or 0) - (start_sector or 0)) / 75
+            speed = format_rip_speed(audio_seconds, elapsed)
+            progress(1.0, reading_progress_message(track_number, speed).replace("Reading", "Read", 1))
 
     def eject(self, device: str) -> None:
         tool = shutil.which("eject")
@@ -342,19 +359,28 @@ class MockDrive:
         dest_wav: Path,
         progress: Optional[ProgressCallback] = None,
         cancel: Optional[threading.Event] = None,
+        mode: str = "secure",
+        duration_seconds: float = 0.0,
     ) -> None:
         steps = 8
+        started = time.monotonic()
         for step in range(steps):
             if cancel and cancel.is_set():
                 dest_wav.unlink(missing_ok=True)
                 raise DriveError("Rip cancelled.")
             if progress:
-                progress((step + 1) / steps, f"Reading track {track_number}")
+                frac = (step + 1) / steps
+                elapsed = max(0.001, time.monotonic() - started)
+                audio_seconds = (duration_seconds or self.rip_seconds) * frac
+                speed = format_rip_speed(audio_seconds, elapsed)
+                progress(frac, reading_progress_message(track_number, speed))
             threading.Event().wait(self.rip_seconds / steps)
         write_silence_wav(dest_wav, max(0.2, min(self.rip_seconds, 1.0)))
         self.ripped.append(track_number)
         if progress:
-            progress(1.0, f"Read track {track_number}")
+            elapsed = max(0.001, time.monotonic() - started)
+            speed = format_rip_speed(duration_seconds or self.rip_seconds, elapsed)
+            progress(1.0, reading_progress_message(track_number, speed).replace("Reading", "Read", 1))
 
     def eject(self, device: str) -> None:
         self.ejected = True

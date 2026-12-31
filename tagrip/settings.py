@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .filenames import DISC_TYPES, MUSIC_PATTERN, pattern_for_mode
+from .rip_modes import RIP_MODES, default_rip_mode, normalize_rip_mode
 
 
 def config_dir() -> Path:
@@ -40,6 +41,7 @@ class Settings:
     auto_lookup: bool = False
     eject_after_rip: bool = False
     overwrite: bool = False
+    rip_mode: str = "secure"
     window_width: int = 1120
     window_height: int = 760
 
@@ -50,6 +52,9 @@ class Settings:
 
     def effective_pattern(self) -> str:
         return pattern_for_mode(self.disc_type, self.filename_pattern)
+
+    def effective_rip_mode(self) -> str:
+        return normalize_rip_mode(self.rip_mode)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -66,6 +71,10 @@ class Settings:
         # Older settings files only stored a pattern. Keep a non-default pattern as Custom.
         if "disc_type" not in data and settings.filename_pattern not in {"", MUSIC_PATTERN}:
             settings.disc_type = "custom"
+        if "rip_mode" not in data or settings.rip_mode not in RIP_MODES:
+            settings.rip_mode = default_rip_mode(settings.disc_type)
+        else:
+            settings.rip_mode = normalize_rip_mode(settings.rip_mode)
         return settings
 
 

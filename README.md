@@ -14,6 +14,8 @@ It is built for Ubuntu 24.04 and Zorin OS 18 (GNOME / Wayland) with GTK 4 and li
 
 ![TagRip continuing an audiobook on disc 2 with the saved title and author](docs/screenshot-audiobook-continue.png)
 
+![TagRip Audiobook mode with Fast rip selected](docs/screenshot-fast-rip.png)
+
 ## Features
 
 - Detect the audio CD, read the TOC and any CD-Text, and show the track list immediately
@@ -22,7 +24,12 @@ It is built for Ubuntu 24.04 and Zorin OS 18 (GNOME / Wayland) with GTK 4 and li
 - Cover art from the Cover Art Archive when you look up a release
 - Choose among multiple matching releases
 - Preferences switch **Look up metadata automatically when loading a disc**, off by default
-- Accurate ripping with `cdparanoia`, per-track progress, and cancel
+- Accurate ripping with `cdparanoia`, per-track progress, cancel, and a visible read speed such as `8.2x`
+- Rip mode control: **Fast** or **Secure**, next to Format
+  - Secure is the default for Music album and keeps full cdparanoia verification
+  - Fast is the default for Audiobook: `cdparanoia -Z` (paranoia checks off), drive at its normal maximum speed, and the next track is ripped while the previous track is encoded
+  - Fast is meant for clean discs; use Secure if a disc is scratched or a rip reports errors
+  - The audiobook session remembers the chosen rip mode
 - Encode to FLAC by default; MP3, Ogg Vorbis, and Opus are available
 - Tag editor:
   - click a track title or artist and type
@@ -37,7 +44,7 @@ It is built for Ubuntu 24.04 and Zorin OS 18 (GNOME / Wayland) with GTK 4 and li
   - Music album writes `{albumartist}/{album}/{track:02} - {title}`
   - Audiobook writes `{albumartist}/{album}/Disc {disc}/{disc}-{track:02} - {title}`, defaults genre to Audiobook, and suggests Opus at 48 kbps
   - Audiobook helpers name tracks `Disc 1 Track 01` or `Chapter 01`, and **Next disc** bumps the disc number while keeping album and author
-  - In Audiobook mode, TagRip keeps an in-progress book: title, author, genre, year, cover, total discs, narrator, format, and track-naming style
+  - In Audiobook mode, TagRip keeps an in-progress book: title, author, genre, year, cover, total discs, narrator, format, rip mode, and track-naming style
   - Loading the next CD restores those fields and advances to the next disc that has not been ripped yet
   - The session is stored in `~/.config/tagrip` so it survives closing the app between discs
   - A banner such as `Continuing: Defying Jihad, disc 2 of 8` offers **Start new book** or **Finish book**
@@ -92,7 +99,7 @@ python3 -m tagrip --fake-disc
 6. Undo a mistaken edit with the header-bar undo button or **Ctrl+Z**. Redo with **Ctrl+Shift+Z**.
 7. Choose **Music album**, **Audiobook**, or **Custom** at the bottom of the window. The output path preview updates immediately.
 8. For an audiobook, enter the title and author, set the total disc count, and rip disc 1. Swap in the next CD and click **Load Disc**. TagRip restores the saved title and author and sets the disc number to the next disc that has not been ripped. Use **Start new book** on the banner to clear the session, or **Finish book** after the last disc.
-9. Choose FLAC, MP3, Ogg Vorbis, or Opus, then click **Rip**. Cancel stops the current job.
+9. Choose FLAC, MP3, Ogg Vorbis, or Opus, and **Fast** or **Secure**, then click **Rip**. The progress line shows the current read speed. Cancel stops the current job.
 10. To fix tags later, **Open → Open folder…**, edit, then **Save Tags**. If the save was wrong, undo writes the previous tags and cover art back to the files.
 
 Music album output pattern:
@@ -109,7 +116,9 @@ Audiobook output pattern:
 
 Custom mode uses the filename pattern you type. Other tokens: `{artist}`, `{album}`, `{title}`, `{track}`, `{year}`, `{genre}`, `{disc}`, `{tracktotal}`.
 
-Preferences (output folder, default disc type, custom pattern, format, device, contact email, automatic lookup) are stored in `~/.config/tagrip/settings.json`. Automatic lookup is off unless you turn it on. An audiobook in progress is stored in `~/.config/tagrip/audiobook-session.json`.
+Preferences (output folder, default disc type, custom pattern, format, default rip mode, device, contact email, automatic lookup) are stored in `~/.config/tagrip/settings.json`. Automatic lookup is off unless you turn it on. An audiobook in progress is stored in `~/.config/tagrip/audiobook-session.json`.
+
+Fast mode uses the already-required `cdparanoia` package. No extra apt packages are needed. Secure mode is unchanged full-paranoia `cdparanoia`.
 
 MusicBrainz and GnuDB ask clients to identify themselves. Set a contact email in Preferences if you use lookup often. Lookup requests use short network timeouts and run in the background.
 
@@ -119,6 +128,7 @@ MusicBrainz and GnuDB ask clients to identify themselves. Set a contact email in
 python3 -m tagrip lookup
 python3 -m tagrip lookup --online
 python3 -m tagrip rip --format flac --output ~/Music
+python3 -m tagrip rip --rip-mode fast --format opus --output ~/Music
 python3 -m tagrip rip --lookup --format flac --output ~/Music
 python3 -m tagrip tag ~/Music/The\ Lanterns/Harbor\ Lights --title-case
 python3 -m tagrip --fake-disc lookup
@@ -134,7 +144,7 @@ The drive layer is mockable, so tests do not need a CD:
 python3 -m pytest
 ```
 
-Tests cover disc ID calculation, CD-Text parsing, filename patterns, disc-type modes, audiobook session save/restore, auto-advance, and clear, metadata parsing, tag writing for FLAC/MP3/Ogg/Opus, settings, undo/redo history, reverting a save on sample FLAC and MP3 files, CLI load without network lookup, and a fake-disc rip that writes tagged files.
+Tests cover disc ID calculation, CD-Text parsing, filename patterns, disc-type modes, Fast/Secure rip commands, audiobook session save/restore, auto-advance, and clear, metadata parsing, tag writing for FLAC/MP3/Ogg/Opus, settings, undo/redo history, reverting a save on sample FLAC and MP3 files, CLI load without network lookup, and a fake-disc rip that writes tagged files.
 
 ## Project layout
 
@@ -145,6 +155,7 @@ tagrip/disc.py    real and mock CD drives
 tagrip/tags.py    Vorbis comments, ID3v2, cover art
 tagrip/history.py undo/redo snapshots for edits and saves
 tagrip/session.py persisted audiobook-in-progress session
+tagrip/rip_modes.py Fast/Secure cdparanoia commands and speed text
 tests/            unit tests with fixtures
 scripts/install.sh
 ```

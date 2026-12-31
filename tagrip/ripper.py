@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import tempfile
 import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -24,6 +25,14 @@ class RipResult:
     written: list[Path]
     cancelled: bool = False
     error: str = ""
+
+
+@dataclass
+class _PendingTrack:
+    index: int
+    track: Track
+    wav_path: Path
+    dest: Path
 
 
 class RipJob:
@@ -49,6 +58,8 @@ class RipJob:
         tracks = [t for t in self.album.tracks if t.selected]
         if not tracks:
             tracks = list(self.album.tracks)
+        for track in self.album.tracks:
+            track.status = ""
         written: list[Path] = []
         total = len(tracks)
         base = self.settings.resolved_output_dir()
@@ -56,47 +67,12 @@ class RipJob:
         try:
             with tempfile.TemporaryDirectory(prefix="tagrip-") as tmp:
                 tmp_dir = Path(tmp)
-                for index, track in enumerate(tracks, start=1):
-                    if self.cancel_event.is_set():
-                        return RipResult(written=written, cancelled=True)
-                    dest = output_path(
-                        base,
-                        self.settings.effective_pattern(),
-                        self.album,
-                        track,
-                        self.fmt,
-                    )
-                    if dest.exists() and not self.settings.overwrite:
-                        raise DriveError(f"File already exists: {dest}")
-                    wav_path = tmp_dir / f"track{track.number:02d}.wav"
-
-                    def track_progress(frac: float, message: str, i=index, t=track) -> None:
-                        if progress:
-                            # Reading is the first 80% of a track's work.
-                            progress(i, total, frac * 0.8, message)
-
-                    track.status = "Ripping"
-                    self.drive.rip_track(
-                        self.device,
-                        track.number,
-                        wav_path,
-                        progress=track_progress,
-                        cancel=self.cancel_event,
-                    )
-                    if self.cancel_event.is_set():
-                        return RipResult(written=written, cancelled=True)
-                    if progress:
-                        progress(index, total, 0.85, f"Encoding track {track.number}")
-                    track.status = "Encoding"
-                    encode_wav(wav_path, dest, self.fmt, self.settings)
-                    if progress:
-                        progress(index, total, 0.95, f"Tagging track {track.number}")
-                    write_tags(dest, self.album, track)
-                    track.path = dest
-                    track.status = "Done"
-                    written.append(dest)
-                    if progress:
-                        progress(index, total, 1.0, f"Finished track {track.number}")
+                if self.settings.effective_rip_mode() == "fast":
+                    written = self._run_pipelined(tracks, tmp_dir, base, total, progress)
+                else:
+                    written = self._run_sequential(tracks, tmp_dir, base, total, progress)
+            if self.cancel_event.is_set():
+                return RipResult(written=written, cancelled=True)
             if self.settings.eject_after_rip:
                 self.drive.eject(self.device)
             return RipResult(written=written)
@@ -104,3 +80,120 @@ class RipJob:
             if self.cancel_event.is_set() or "cancelled" in str(exc).lower():
                 return RipResult(written=written, cancelled=True)
             return RipResult(written=written, error=str(exc))
+
+    def _destination(self, base: Path, track: Track) -> Path:
+        dest = output_path(
+            base,
+            self.settings.effective_pattern(),
+            self.album,
+            track,
+            self.fmt,
+        )
+        if dest.exists() and not self.settings.overwrite:
+            raise DriveError(f"File already exists: {dest}")
+        return dest
+
+    def _rip_one(
+        self,
+        track: Track,
+        wav_path: Path,
+        index: int,
+        total: int,
+        progress: Optional[ProgressCallback],
+    ) -> None:
+        def track_progress(frac: float, message: str, i=index) -> None:
+            if progress:
+                # Reading is the first 80% of a track's work.
+                progress(i, total, frac * 0.8, message)
+
+        track.status = "Ripping"
+        self.drive.rip_track(
+            self.device,
+            track.number,
+            wav_path,
+            progress=track_progress,
+            cancel=self.cancel_event,
+            mode=self.settings.effective_rip_mode(),
+            duration_seconds=track.duration_seconds,
+        )
+
+    def _encode_and_tag(
+        self,
+        pending: _PendingTrack,
+        total: int,
+        progress: Optional[ProgressCallback],
+    ) -> Path:
+        if progress:
+            progress(pending.index, total, 0.85, f"Encoding track {pending.track.number}")
+        pending.track.status = "Encoding"
+        encode_wav(pending.wav_path, pending.dest, self.fmt, self.settings)
+        if progress:
+            progress(pending.index, total, 0.95, f"Tagging track {pending.track.number}")
+        write_tags(pending.dest, self.album, pending.track)
+        pending.track.path = pending.dest
+        pending.track.status = "Done"
+        if progress:
+            progress(pending.index, total, 1.0, f"Finished track {pending.track.number}")
+        pending.wav_path.unlink(missing_ok=True)
+        return pending.dest
+
+    def _run_sequential(
+        self,
+        tracks: list[Track],
+        tmp_dir: Path,
+        base: Path,
+        total: int,
+        progress: Optional[ProgressCallback],
+    ) -> list[Path]:
+        written: list[Path] = []
+        for index, track in enumerate(tracks, start=1):
+            if self.cancel_event.is_set():
+                return written
+            dest = self._destination(base, track)
+            wav_path = tmp_dir / f"track{track.number:02d}.wav"
+            self._rip_one(track, wav_path, index, total, progress)
+            if self.cancel_event.is_set():
+                return written
+            written.append(
+                self._encode_and_tag(
+                    _PendingTrack(index=index, track=track, wav_path=wav_path, dest=dest),
+                    total,
+                    progress,
+                )
+            )
+        return written
+
+    def _run_pipelined(
+        self,
+        tracks: list[Track],
+        tmp_dir: Path,
+        base: Path,
+        total: int,
+        progress: Optional[ProgressCallback],
+    ) -> list[Path]:
+        """Rip the next track while the previous track is encoded."""
+        written: list[Path] = []
+        pending: _PendingTrack | None = None
+        encode_future: Future[Path] | None = None
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="tagrip-encode") as pool:
+            try:
+                for index, track in enumerate(tracks, start=1):
+                    if self.cancel_event.is_set():
+                        break
+                    dest = self._destination(base, track)
+                    wav_path = tmp_dir / f"track{track.number:02d}.wav"
+                    self._rip_one(track, wav_path, index, total, progress)
+                    if self.cancel_event.is_set():
+                        break
+                    if encode_future is not None and pending is not None:
+                        written.append(encode_future.result())
+                    pending = _PendingTrack(index=index, track=track, wav_path=wav_path, dest=dest)
+                    encode_future = pool.submit(self._encode_and_tag, pending, total, progress)
+                if encode_future is not None and not self.cancel_event.is_set():
+                    written.append(encode_future.result())
+            except Exception:
+                self.cancel_event.set()
+                if encode_future is not None:
+                    encode_future.cancel()
+                raise
+        return written

@@ -9,6 +9,7 @@ from typing import Any, Optional
 
 from .helpers import name_audiobook_tracks
 from .models import Album
+from .rip_modes import RIP_MODES, normalize_rip_mode
 from .settings import config_dir
 
 SESSION_FILENAME = "audiobook-session.json"
@@ -48,6 +49,7 @@ class AudiobookSession:
     cover_mime: str = "image/jpeg"
     format: str = ""
     naming_style: str = ""
+    rip_mode: str = "fast"
     ripped_discs: list[int] = field(default_factory=list)
 
     def is_active(self) -> bool:
@@ -85,6 +87,7 @@ class AudiobookSession:
         *,
         format: str = "",
         naming_style: str | None = None,
+        rip_mode: str = "",
     ) -> None:
         if album.album.strip():
             self.album = album.album.strip()
@@ -105,6 +108,8 @@ class AudiobookSession:
             self.format = format
         if naming_style is not None:
             self.naming_style = naming_style
+        if rip_mode:
+            self.rip_mode = normalize_rip_mode(rip_mode)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -118,6 +123,7 @@ class AudiobookSession:
             "has_cover": bool(self.cover_bytes),
             "format": self.format,
             "naming_style": self.naming_style,
+            "rip_mode": self.rip_mode,
             "ripped_discs": list(self.ripped_discs),
         }
 
@@ -135,6 +141,9 @@ class AudiobookSession:
         naming = str(data.get("naming_style") or "")
         if naming not in {"", "disc", "chapter"}:
             naming = ""
+        rip_mode = str(data.get("rip_mode") or "fast")
+        if rip_mode not in RIP_MODES:
+            rip_mode = "fast"
         try:
             disc_total = max(1, int(data.get("disc_total") or 1))
         except (TypeError, ValueError):
@@ -150,6 +159,7 @@ class AudiobookSession:
             cover_mime=str(data.get("cover_mime") or "image/jpeg"),
             format=str(data.get("format") or ""),
             naming_style=naming,
+            rip_mode=rip_mode,
             ripped_discs=ripped,
         )
 

@@ -38,6 +38,7 @@ from ..history import (
 )
 from ..metadata import MetadataError, apply_match, lookup_disc
 from ..models import Album, ReleaseMatch, format_duration
+from ..rip_modes import RIP_MODE_LABELS, RIP_MODES, default_rip_mode
 from ..ripper import RipJob
 from ..session import (
     AudiobookSession,
@@ -443,16 +444,24 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.format_dropdown.set_selected(current)
         self.format_dropdown.connect("notify::selected", lambda *_: self._on_format_changed())
         row.append(self.format_dropdown)
-        self.preview_label = Gtk.Label(label="", xalign=0)
-        self.preview_label.set_hexpand(True)
-        self.preview_label.add_css_class("mono")
-        self.preview_label.set_ellipsize(3)  # END
-        row.append(self.preview_label)
+        row.append(Gtk.Label(label="Rip"))
+        self.rip_mode_dropdown = Gtk.DropDown.new_from_strings([RIP_MODE_LABELS[key] for key in RIP_MODES])
+        self.rip_mode_dropdown.set_selected(
+            next((i for i, key in enumerate(RIP_MODES) if key == self.settings.effective_rip_mode()), 1)
+        )
+        self.rip_mode_dropdown.connect("notify::selected", lambda *_: self._on_rip_mode_changed())
+        row.append(self.rip_mode_dropdown)
         self.cancel_button = Gtk.Button(label="Cancel")
         self.cancel_button.set_visible(False)
         self.cancel_button.connect("clicked", lambda *_: self.cancel_rip())
         row.append(self.cancel_button)
         bar.append(row)
+
+        self.preview_label = Gtk.Label(label="", xalign=0)
+        self.preview_label.set_hexpand(True)
+        self.preview_label.add_css_class("mono")
+        self.preview_label.set_ellipsize(3)  # END
+        bar.append(self.preview_label)
 
         self.custom_pattern_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.custom_pattern_row.append(Gtk.Label(label="Filename pattern"))
@@ -611,6 +620,10 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.settings.disc_type = disc_type
         if apply_defaults and disc_type == "audiobook" and previous != "audiobook":
             self._apply_audiobook_defaults()
+            if self.audiobook_session.is_active() and self.audiobook_session.rip_mode:
+                self._set_rip_mode(self.audiobook_session.rip_mode)
+        elif apply_defaults and disc_type == "music" and previous != "music":
+            self._set_rip_mode(default_rip_mode("music"))
         save_settings(self.settings)
         self._sync_disc_type_ui()
         self._refresh_preview()
@@ -629,6 +642,8 @@ class TagRipWindow(Adw.ApplicationWindow):
             opus_index = next((i for i, (key, _) in enumerate(FORMATS) if key == "opus"), 0)
             self.format_dropdown.set_selected(opus_index)
             notes.append(f"Opus at {self.settings.opus_bitrate} kbps")
+        self._set_rip_mode("fast")
+        notes.append("Fast rip")
         if notes:
             self.toast("Audiobook mode: " + ", ".join(notes))
 
@@ -675,8 +690,28 @@ class TagRipWindow(Adw.ApplicationWindow):
         self._refresh_preview()
         self._persist_audiobook_session()
 
+    def _on_rip_mode_changed(self) -> None:
+        if self._updating or not hasattr(self, "rip_mode_dropdown"):
+            return
+        self.settings.rip_mode = RIP_MODES[self.rip_mode_dropdown.get_selected()]
+        save_settings(self.settings)
+        self._persist_audiobook_session()
+
     def _current_format(self) -> str:
         return FORMATS[self.format_dropdown.get_selected()][0]
+
+    def _current_rip_mode(self) -> str:
+        if hasattr(self, "rip_mode_dropdown"):
+            return RIP_MODES[self.rip_mode_dropdown.get_selected()]
+        return self.settings.effective_rip_mode()
+
+    def _set_rip_mode(self, mode: str) -> None:
+        mode = mode if mode in RIP_MODES else default_rip_mode(self.settings.disc_type)
+        self.settings.rip_mode = mode
+        if hasattr(self, "rip_mode_dropdown"):
+            self._updating = True
+            self.rip_mode_dropdown.set_selected(next((i for i, key in enumerate(RIP_MODES) if key == mode), 1))
+            self._updating = False
 
     def _restore_session_output(self) -> None:
         fmt = self.audiobook_session.format
@@ -687,6 +722,8 @@ class TagRipWindow(Adw.ApplicationWindow):
             return
         self.format_dropdown.set_selected(index)
         self.settings.format = fmt
+        if self.audiobook_session.rip_mode:
+            self._set_rip_mode(self.audiobook_session.rip_mode)
 
     def _persist_audiobook_session(self) -> None:
         if self.settings.disc_type != "audiobook":
@@ -701,6 +738,7 @@ class TagRipWindow(Adw.ApplicationWindow):
             self.album,
             format=self._current_format() if hasattr(self, "format_dropdown") else self.settings.format,
             naming_style=self._naming_style or None,
+            rip_mode=self._current_rip_mode(),
         )
         save_session(self.audiobook_session)
         self._update_session_banner()
@@ -1302,6 +1340,7 @@ class TagRipWindow(Adw.ApplicationWindow):
             return
         fmt = FORMATS[self.format_dropdown.get_selected()][0]
         self.settings.format = fmt
+        self.settings.rip_mode = self._current_rip_mode()
         save_settings(self.settings)
         device = self.toc.device if self.toc else default_device(self.settings.device)
         self.rip_job = RipJob(self.drive, self.album, self.settings, device, fmt=fmt)
@@ -1381,6 +1420,11 @@ class TagRipWindow(Adw.ApplicationWindow):
         format_row.set_selected(next((i for i, (key, _) in enumerate(FORMATS) if key == self.settings.format), 0))
         group.add(format_row)
 
+        rip_mode_row = Adw.ComboRow(title="Default rip mode")
+        rip_mode_row.set_model(Gtk.StringList.new([RIP_MODE_LABELS[key] for key in RIP_MODES]))
+        rip_mode_row.set_selected(next((i for i, key in enumerate(RIP_MODES) if key == self.settings.effective_rip_mode()), 1))
+        group.add(rip_mode_row)
+
         overwrite = Adw.SwitchRow(title="Overwrite existing files")
         overwrite.set_active(self.settings.overwrite)
         group.add(overwrite)
@@ -1425,6 +1469,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         def on_close(*_args):
             self.settings.filename_pattern = pattern_row.get_text() or self.settings.filename_pattern
             self.settings.format = FORMATS[format_row.get_selected()][0]
+            self.settings.rip_mode = RIP_MODES[rip_mode_row.get_selected()]
             chosen_type = DISC_TYPES[disc_type_row.get_selected()]
             apply_defaults = chosen_type == "audiobook" and self.settings.disc_type != "audiobook"
             self.settings.disc_type = chosen_type
@@ -1447,6 +1492,7 @@ class TagRipWindow(Adw.ApplicationWindow):
             self.format_dropdown.set_selected(
                 next((i for i, (key, _) in enumerate(FORMATS) if key == self.settings.format), 0)
             )
+            self._set_rip_mode(self.settings.rip_mode)
             self._updating = True
             self.custom_pattern_entry.set_text(self.settings.filename_pattern)
             self._updating = False

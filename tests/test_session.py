@@ -37,6 +37,7 @@ def test_session_save_and_restore_roundtrip(tmp_path: Path):
         cover_mime="image/png",
         format="opus",
         naming_style="disc",
+        rip_mode="secure",
         ripped_discs=[1],
     )
     save_session(session, tmp_path)
@@ -52,6 +53,7 @@ def test_session_save_and_restore_roundtrip(tmp_path: Path):
     assert loaded.cover_mime == "image/png"
     assert loaded.format == "opus"
     assert loaded.naming_style == "disc"
+    assert loaded.rip_mode == "secure"
     assert loaded.ripped_discs == [1]
     assert loaded.next_disc_number() == 2
     assert loaded.banner_text() == "Continuing: Defying Jihad, disc 2 of 8"
@@ -179,13 +181,14 @@ def test_update_from_album_keeps_title_author_and_format():
         cover_mime="image/png",
         tracks=[Track(number=1, title="Disc 1 Track 01", artist="Example Narrator")],
     )
-    session.update_from_album(album, format="opus", naming_style="disc")
+    session.update_from_album(album, format="opus", naming_style="disc", rip_mode="fast")
     assert session.is_active()
     assert session.album == "Defying Jihad"
     assert session.album_artist == "Example Author"
     assert session.narrator == "Example Narrator"
     assert session.format == "opus"
     assert session.naming_style == "disc"
+    assert session.rip_mode == "fast"
     assert session.cover_bytes == b"art"
 
 
