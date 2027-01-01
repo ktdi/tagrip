@@ -60,6 +60,14 @@ def test_resilient_read_gives_up_with_drive_not_ready():
         read_toc_resilient(drive, attempts=3, delay=0.01)
 
 
+def test_resilient_read_stops_at_total_timeout():
+    drive = MockDrive(fake_toc(), not_ready_attempts=100)
+    started = time.monotonic()
+    with pytest.raises(DriveError, match="within 1 seconds"):
+        read_toc_resilient(drive, attempts=50, delay=0.05, total_timeout=1)
+    assert time.monotonic() - started < 3
+
+
 def test_resilient_read_honours_cancel():
     drive = MockDrive(fake_toc(), read_delay=1.0)
     cancel = threading.Event()

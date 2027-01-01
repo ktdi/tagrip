@@ -25,6 +25,7 @@ ProgressCallback = Callable[[float, str], None]
 StatusCallback = Callable[[str], None]
 
 READ_ATTEMPT_TIMEOUT = 30.0
+READ_TOTAL_TIMEOUT = 90.0
 CDTEXT_TIMEOUT = 6.0
 RETRY_ATTEMPTS = 12
 RETRY_DELAY = 1.0
@@ -61,6 +62,7 @@ class DiscDrive(Protocol):
         device: str | None = None,
         cancel: Optional[threading.Event] = None,
         on_status: Optional[StatusCallback] = None,
+        timeout: Optional[float] = None,
     ) -> DiscTOC:
         ...
 
@@ -236,21 +238,41 @@ def read_toc_resilient(
     on_status: Optional[StatusCallback] = None,
     attempts: int = RETRY_ATTEMPTS,
     delay: float = RETRY_DELAY,
+    total_timeout: float = READ_TOTAL_TIMEOUT,
 ) -> DiscTOC:
-    """Read a TOC, retrying while the drive spins up."""
+    """Read a TOC, retrying while the drive spins up.
+
+    Each attempt may wait up to READ_ATTEMPT_TIMEOUT seconds, but the whole
+    load stops after total_timeout so a stuck drive cannot retry for many minutes.
+    """
     last_error = "Drive not ready, try again"
+    deadline = time.monotonic() + max(0.2, float(total_timeout))
     for attempt in range(max(1, attempts)):
         check_cancel(cancel)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise DriveError(
+                f"Could not read the disc within {int(total_timeout)} seconds. Try again."
+            )
         if on_status:
             on_status("Reading disc…" if attempt == 0 else "Drive not ready, waiting…")
         try:
-            return drive.read_toc(device, cancel=cancel, on_status=on_status)
+            return drive.read_toc(
+                device,
+                cancel=cancel,
+                on_status=on_status,
+                timeout=min(READ_ATTEMPT_TIMEOUT, remaining),
+            )
         except DriveNotReady as exc:
             last_error = str(exc) or last_error
-            if attempt + 1 >= attempts:
+            if attempt + 1 >= attempts or time.monotonic() >= deadline:
                 break
-            wait_or_cancel(delay, cancel)
-    raise DriveError("Drive not ready, try again")
+            wait_or_cancel(min(delay, max(0.0, deadline - time.monotonic())), cancel)
+    if time.monotonic() >= deadline:
+        raise DriveError(
+            f"Could not read the disc within {int(total_timeout)} seconds. Try again."
+        )
+    raise DriveError(last_error or "Drive not ready, try again")
 
 
 class RealDrive:
@@ -280,6 +302,7 @@ class RealDrive:
         device: str | None = None,
         cancel: Optional[threading.Event] = None,
         on_status: Optional[StatusCallback] = None,
+        timeout: Optional[float] = None,
     ) -> DiscTOC:
         self.release()
         device = device or (self.list_devices()[0] if self.list_devices() else "/dev/cdrom")
@@ -288,9 +311,14 @@ class RealDrive:
         check_cancel(cancel)
         if on_status:
             on_status("Reading disc…")
-        toc, error = self._toc_from_libdiscid(device, cancel)
+        budget = READ_ATTEMPT_TIMEOUT if timeout is None else max(0.2, float(timeout))
+        deadline = time.monotonic() + budget
+        toc, error = self._toc_from_libdiscid(device, cancel, timeout=budget)
         if toc is None:
-            toc = self._toc_from_cdinfo(device, cancel)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise DriveNotReady("Drive not ready, try again")
+            toc = self._toc_from_cdinfo(device, cancel, timeout=remaining)
         if toc is None:
             message = error or f"Could not read an audio CD in {device}."
             if looks_not_ready(message) or not error:
@@ -298,18 +326,20 @@ class RealDrive:
             raise DriveError(
                 f"Could not read an audio CD in {device}. Insert a disc and try again."
             )
-        attach_cdtext(toc, read_cdtext(device, timeout=CDTEXT_TIMEOUT, cancel=cancel))
+        remaining = max(0.2, deadline - time.monotonic())
+        attach_cdtext(toc, read_cdtext(device, timeout=min(CDTEXT_TIMEOUT, remaining), cancel=cancel))
         return toc
 
     def _toc_from_libdiscid(
         self,
         device: str,
         cancel: Optional[threading.Event],
+        timeout: float = READ_ATTEMPT_TIMEOUT,
     ) -> tuple[DiscTOC | None, str]:
         try:
             code, stdout, stderr = run_cancellable(
                 [sys.executable, "-m", "tagrip.toc_reader", device],
-                timeout=READ_ATTEMPT_TIMEOUT,
+                timeout=timeout,
                 cancel=cancel,
                 env=child_env(),
             )
@@ -343,13 +373,14 @@ class RealDrive:
         self,
         device: str,
         cancel: Optional[threading.Event] = None,
+        timeout: float = READ_ATTEMPT_TIMEOUT,
     ) -> DiscTOC | None:
         if not shutil.which("cd-info"):
             return None
         try:
             _code, stdout, stderr = run_cancellable(
                 ["cd-info", "--no-header", "-q", "-C", device],
-                timeout=READ_ATTEMPT_TIMEOUT,
+                timeout=timeout,
                 cancel=cancel,
             )
         except DriveNotReady:
@@ -602,16 +633,22 @@ class MockDrive:
         device: str | None = None,
         cancel: Optional[threading.Event] = None,
         on_status: Optional[StatusCallback] = None,
+        timeout: Optional[float] = None,
     ) -> DiscTOC:
         self.last_read_thread = threading.current_thread()
         self.read_calls += 1
         if on_status:
             on_status("Reading disc…")
-        deadline = time.monotonic() + max(0.0, self.read_delay)
+        delay = max(0.0, self.read_delay)
+        if timeout is not None:
+            delay = min(delay, max(0.0, float(timeout)))
+        deadline = time.monotonic() + delay
         while time.monotonic() < deadline:
             check_cancel(cancel)
             threading.Event().wait(0.05)
         check_cancel(cancel)
+        if timeout is not None and self.read_delay > float(timeout):
+            raise DriveNotReady("Drive not ready, try again")
         if self.read_calls <= self.not_ready_attempts:
             raise DriveNotReady("Drive not ready, try again")
         return self.toc
@@ -661,9 +698,18 @@ def get_drive(fake: bool = False, toc: DiscTOC | None = None) -> DiscDrive:
     return RealDrive()
 
 
-def default_device(settings_device: str = "") -> str:
+def resolve_device(settings_device: str = "") -> tuple[str, str]:
+    """Return the drive path and a warning when a saved path is missing."""
     wanted = settings_device or os.environ.get("TAGRIP_DEVICE")
     if wanted and Path(wanted).exists():
-        return wanted
+        return wanted, ""
     devices = discover_devices()
-    return devices[0] if devices else "/dev/cdrom"
+    chosen = devices[0] if devices else "/dev/cdrom"
+    if wanted:
+        return chosen, f"Saved CD device {wanted} is missing. Using {chosen}."
+    return chosen, ""
+
+
+def default_device(settings_device: str = "") -> str:
+    device, _warning = resolve_device(settings_device)
+    return device

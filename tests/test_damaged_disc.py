@@ -1,6 +1,6 @@
 import os
 
-from tagrip.disc import RealDrive, default_device
+from tagrip.disc import RealDrive, default_device, resolve_device
 
 
 def test_progress_units_and_skip(tmp_path, monkeypatch):
@@ -44,3 +44,8 @@ def test_progress_is_rate_limited(tmp_path, monkeypatch):
 def test_missing_saved_device_falls_back(monkeypatch):
     monkeypatch.setattr("tagrip.disc.discover_devices", lambda: ["/dev/sr1"])
     assert default_device("/nonexistent/cdrom") == "/dev/sr1"
+    device, warning = resolve_device("/nonexistent/cdrom")
+    assert device == "/dev/sr1"
+    assert "missing" in warning
+    assert "/nonexistent/cdrom" in warning
+    assert "/dev/sr1" in warning
