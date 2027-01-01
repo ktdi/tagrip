@@ -6,6 +6,7 @@ import subprocess
 import os
 import tempfile
 import threading
+import time
 from copy import deepcopy
 from pathlib import Path
 
@@ -19,8 +20,8 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk
 
 from ..photo_tags import apply_tags, choose_backend, read_photo
-from ..camera import Camera, save_frame
-from ..disc import DriveError, RealDrive, default_device, get_drive, read_toc_resilient
+from ..camera import Camera, camera_unavailable_reason, save_frame
+from ..disc import DriveError, RealDrive, get_drive, read_toc_resilient, resolve_device
 from ..encode import available_formats
 from ..fake_disc import fake_album, fake_matches, fake_toc
 from ..filenames import DISC_TYPE_LABELS, DISC_TYPES, preview_path
@@ -98,7 +99,7 @@ class TrackRow(Gtk.ListBoxRow):
         self._watch_focus(self.artist)
         self.duration = Gtk.Label(label=format_duration(track.duration_seconds), width_chars=6, xalign=1)
         self.duration.add_css_class("mono")
-        self.status = Gtk.Label(label=track.status or "", width_chars=10, xalign=0)
+        self.status = Gtk.Label(label=track.status or "", width_chars=12, xalign=0)
         self.status.add_css_class("mono")
         for widget in (self.check, self.number, self.title, self.artist, self.duration, self.status):
             box.append(widget)
@@ -214,8 +215,9 @@ class TagRipWindow(Adw.ApplicationWindow):
         header.pack_start(photo_btn)
 
         camera_btn = Gtk.Button(icon_name="camera-photo-symbolic")
-        camera_btn.set_tooltip_text("Take a photo for tags")
         camera_btn.connect("clicked", lambda *_: self.take_tag_photo())
+        self.camera_button = camera_btn
+        self._sync_camera_button()
         header.pack_start(camera_btn)
 
         self.undo_button = Gtk.Button(label="Undo")
@@ -419,7 +421,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         header.append(title_h)
         header.append(artist_h)
         header.append(Gtk.Label(label="Time", width_chars=6, xalign=1))
-        header.append(Gtk.Label(label="Status", width_chars=10, xalign=0))
+        header.append(Gtk.Label(label="Status", width_chars=12, xalign=0))
         panel.append(header)
 
         scrolled = Gtk.ScrolledWindow()
@@ -672,11 +674,19 @@ class TagRipWindow(Adw.ApplicationWindow):
         if disc_type not in DISC_TYPES:
             disc_type = "music"
         previous = self.settings.disc_type
+        if apply_defaults and previous != "audiobook" and disc_type == "audiobook":
+            self.settings.format = self._current_format() if hasattr(self, "format_dropdown") else self.settings.format
+            self.settings.remember_music_format()
         self.settings.disc_type = disc_type
         if apply_defaults and disc_type == "audiobook" and previous != "audiobook":
             self._apply_audiobook_defaults()
             if self.audiobook_session.is_active() and self.audiobook_session.rip_mode:
                 self._set_rip_mode(self.audiobook_session.rip_mode)
+            self._toast_audiobook_defaults()
+        elif apply_defaults and previous == "audiobook" and disc_type != "audiobook":
+            self._restore_music_format()
+            if disc_type == "music":
+                self._set_rip_mode(default_rip_mode("music"))
         elif apply_defaults and disc_type == "music" and previous != "music":
             self._set_rip_mode(default_rip_mode("music"))
         save_settings(self.settings)
@@ -688,20 +698,32 @@ class TagRipWindow(Adw.ApplicationWindow):
         self._update_session_banner()
 
     def _apply_audiobook_defaults(self) -> None:
-        notes = []
+        self._audiobook_notes = []
         if self.album.tracks and apply_audiobook_album_defaults(self.album):
             self._updating = True
             self.genre_entry.set_text(self.album.genre)
             self._updating = False
-            notes.append("genre set to Audiobook")
+            self._audiobook_notes.append("genre set to Audiobook")
         if apply_audiobook_output_defaults(self.settings):
             opus_index = next((i for i, (key, _) in enumerate(FORMATS) if key == "opus"), 0)
             self.format_dropdown.set_selected(opus_index)
-            notes.append(f"Opus at {self.settings.opus_bitrate} kbps")
+            self._audiobook_notes.append(f"Opus at {self.settings.opus_bitrate} kbps")
         self._set_rip_mode("fast")
-        notes.append("Fast rip")
-        if notes:
-            self.toast("Audiobook mode: " + ", ".join(notes))
+
+    def _toast_audiobook_defaults(self) -> None:
+        notes = list(getattr(self, "_audiobook_notes", []))
+        mode = self._current_rip_mode()
+        notes.append(f"{RIP_MODE_LABELS.get(mode, mode)} rip")
+        self.toast("Audiobook mode: " + ", ".join(notes))
+
+    def _restore_music_format(self) -> None:
+        self.settings.restore_music_format()
+        if hasattr(self, "format_dropdown"):
+            self._updating = True
+            self.format_dropdown.set_selected(
+                next((i for i, (key, _) in enumerate(FORMATS) if key == self.settings.format), 0)
+            )
+            self._updating = False
 
     def _sync_disc_type_ui(self) -> None:
         if not hasattr(self, "disc_type_buttons"):
@@ -742,6 +764,9 @@ class TagRipWindow(Adw.ApplicationWindow):
         return session_applied
 
     def _on_format_changed(self) -> None:
+        if hasattr(self, "format_dropdown") and not self._updating:
+            self.settings.format = self._current_format()
+            self.settings.remember_music_format()
         self._refresh_preview()
         self._persist_audiobook_session()
 
@@ -1129,13 +1154,14 @@ class TagRipWindow(Adw.ApplicationWindow):
         settings_device = self.settings.device
 
         def worker():
+            warning = ""
             try:
                 session = load_session()
                 if fake:
                     drive = get_drive(fake=True, toc=fake_toc())
                     toc = drive.read_toc(cancel=self._load_cancel, on_status=self._load_status)
                 else:
-                    device = default_device(settings_device)
+                    device, warning = resolve_device(settings_device)
                     drive = injected or get_drive(False)
                     release = getattr(drive, "release", None)
                     if callable(release):
@@ -1147,10 +1173,14 @@ class TagRipWindow(Adw.ApplicationWindow):
                         on_status=self._load_status,
                     )
                 album = toc.to_album()
-                GLib.idle_add(self._disc_loaded, token, drive, toc, album, session)
+                GLib.idle_add(self._disc_loaded, token, drive, toc, album, session, warning)
             except DriveError as exc:
+                if warning:
+                    GLib.idle_add(self.toast, warning)
                 GLib.idle_add(self._load_failed, token, str(exc))
             except Exception as exc:
+                if warning:
+                    GLib.idle_add(self.toast, warning)
                 GLib.idle_add(self._load_failed, token, str(exc))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -1191,7 +1221,7 @@ class TagRipWindow(Adw.ApplicationWindow):
                 if self.album.tracks and self.album.mode != "files":
                     self.rip_button.set_sensitive(True)
 
-    def _disc_loaded(self, token, drive, toc, album, session) -> None:
+    def _disc_loaded(self, token, drive, toc, album, session, warning: str = "") -> None:
         if token != self._load_token:
             return
         self._set_busy(False)
@@ -1199,6 +1229,8 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.drive = drive
         self.toc = toc
         self.matches = []
+        if warning:
+            self.toast(warning)
         if session is not None:
             self.audiobook_session = session
             self._naming_style = session.naming_style or self._naming_style
@@ -1448,15 +1480,38 @@ class TagRipWindow(Adw.ApplicationWindow):
         if path:
             self._read_tag_photo(path)
 
+    def _sync_camera_button(self) -> None:
+        if not hasattr(self, "camera_button"):
+            return
+        reason = camera_unavailable_reason()
+        if reason:
+            self.camera_button.set_sensitive(False)
+            self.camera_button.set_tooltip_text(f"Camera unavailable: {reason}")
+        else:
+            self.camera_button.set_sensitive(True)
+            self.camera_button.set_tooltip_text("Take a photo for tags")
+
     def take_tag_photo(self) -> None:
         if not self.album.tracks:
             self.toast("Load a disc or open files first")
             return
-        try:
-            camera = Camera()
-        except Exception as exc:
-            self.toast(f"Camera unavailable: {exc}")
+        reason = camera_unavailable_reason()
+        if reason:
+            self.toast(f"Camera unavailable: {reason}")
             return
+        self.toast("Opening camera…")
+
+        def opener():
+            try:
+                camera = Camera()
+            except Exception as exc:
+                GLib.idle_add(self.toast, f"Camera unavailable: {exc}")
+                return
+            GLib.idle_add(self._show_camera_dialog, camera)
+
+        threading.Thread(target=opener, daemon=True, name="tagrip-camera-open").start()
+
+    def _show_camera_dialog(self, camera: Camera) -> None:
         picture = Gtk.Picture()
         picture.set_size_request(640, 480)
         capture = Gtk.Button(label="Capture", halign=Gtk.Align.CENTER, sensitive=False)
@@ -1471,24 +1526,33 @@ class TagRipWindow(Adw.ApplicationWindow):
         latest = []
         alive = [True]
 
-        def update():
-            if not alive[0]:
-                return False
-            error = camera.error()
-            if error:
-                self.toast(f"Camera error: {error}")
-                dialog.close()
-                return False
-            frame = camera.frame()
-            if frame:
-                width, height, stride, data = frame
-                latest[:] = [frame]
-                picture.set_paintable(Gdk.MemoryTexture.new(
-                    width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(data), stride))
-                capture.set_sensitive(True)
-            return True
+        def show_frame(frame) -> None:
+            if not alive[0] or not frame:
+                return
+            width, height, stride, data = frame
+            latest[:] = [frame]
+            picture.set_paintable(Gdk.MemoryTexture.new(
+                width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(data), stride))
+            capture.set_sensitive(True)
+
+        def poll():
+            while alive[0]:
+                try:
+                    error = camera.error()
+                    frame = None if error else camera.frame(timeout=0.05)
+                except Exception as exc:
+                    error = str(exc)
+                    frame = None
+                if error:
+                    GLib.idle_add(self._camera_failed, dialog, error)
+                    return
+                if frame:
+                    GLib.idle_add(show_frame, frame)
+                time.sleep(0.02)
 
         def take(*_):
+            if not latest:
+                return
             handle, path = tempfile.mkstemp(suffix=".jpg", prefix="tagrip-photo-")
             os.close(handle)
             save_frame(latest[0], path)
@@ -1497,12 +1561,16 @@ class TagRipWindow(Adw.ApplicationWindow):
 
         def closed(*_):
             alive[0] = False
-            camera.close()
+            threading.Thread(target=camera.close, daemon=True, name="tagrip-camera-close").start()
 
         capture.connect("clicked", take)
         dialog.connect("closed", closed)
-        GLib.timeout_add(66, update)
+        threading.Thread(target=poll, daemon=True, name="tagrip-camera-poll").start()
         dialog.present(self)
+
+    def _camera_failed(self, dialog, error: str) -> None:
+        self.toast(f"Camera error: {error}")
+        dialog.close()
 
     def _read_tag_photo(self, path: str, delete: bool = False) -> None:
         album = self.album
@@ -1616,7 +1684,12 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.settings.format = fmt
         self.settings.rip_mode = self._current_rip_mode()
         save_settings(self.settings)
-        device = self.toc.device if self.toc else default_device(self.settings.device)
+        if self.toc:
+            device = self.toc.device
+        else:
+            device, warning = resolve_device(self.settings.device)
+            if warning:
+                self.toast(warning)
         self.rip_job = RipJob(self.drive, self.album, self.settings, device, fmt=fmt)
         self.progress.set_visible(True)
         self.progress.set_fraction(0)
@@ -1661,9 +1734,40 @@ class TagRipWindow(Adw.ApplicationWindow):
             self.progress.set_text("Cancelled")
             self.toast("Rip cancelled")
             return
-        message = "The CD rip failed" if result.error else "The CD finished ripping with read errors" if damaged else "The CD has finished ripping"
+        failed = list(getattr(result, "failed", None) or [])
+        if failed:
+            message = "The CD rip failed"
+        elif result.error:
+            message = "The CD rip failed"
+        elif damaged:
+            message = "The CD finished ripping with read errors"
+        else:
+            message = "The CD has finished ripping"
         from .. import notify
-        threading.Thread(target=notify.send, args=(message,), daemon=True).start()
+        notify.send_soon(message)
+        if failed:
+            count = len(failed)
+            heading = f"Rip finished with {count} failed track" + ("s" if count != 1 else "")
+            body = "\n".join(failed)
+            if result.written:
+                body = f"Wrote {len(result.written)} tracks.\n\n{body}"
+            self.progress.set_text(heading)
+            self.toast(heading)
+            dialog = Adw.AlertDialog(heading=heading, body=body)
+            dialog.add_response("ok", "OK")
+            if (
+                self.settings.disc_type == "audiobook"
+                and self.audiobook_session.is_active()
+            ):
+                dialog.add_response("mark", "Mark disc ripped anyway")
+            dialog.present(self)
+
+            def on_response(_dialog, response):
+                if response == "mark":
+                    self._record_audiobook_rip()
+
+            dialog.connect("response", on_response)
+            return
         if result.error:
             self.progress.set_text("Failed")
             self.toast(result.error)
@@ -1778,8 +1882,13 @@ class TagRipWindow(Adw.ApplicationWindow):
             self.settings.format = FORMATS[format_row.get_selected()][0]
             self.settings.rip_mode = RIP_MODES[rip_mode_row.get_selected()]
             chosen_type = DISC_TYPES[disc_type_row.get_selected()]
-            apply_defaults = chosen_type == "audiobook" and self.settings.disc_type != "audiobook"
+            previous_type = self.settings.disc_type
+            apply_defaults = chosen_type == "audiobook" and previous_type != "audiobook"
+            if previous_type != "audiobook":
+                self.settings.remember_music_format()
             self.settings.disc_type = chosen_type
+            if previous_type == "audiobook" and chosen_type != "audiobook":
+                self.settings.restore_music_format()
             self.settings.overwrite = overwrite.get_active()
             self.settings.eject_after_rip = eject.get_active()
             self.settings.device = device_row.get_text().strip()
@@ -1793,6 +1902,10 @@ class TagRipWindow(Adw.ApplicationWindow):
             self.settings.mp3_quality = int(mp3_row.get_value())
             self.settings.vorbis_quality = int(vorbis_row.get_value())
             self.settings.opus_bitrate = int(opus_row.get_value())
+            if previous_type == "audiobook" and chosen_type != "audiobook":
+                self.settings.restore_music_format()
+            elif chosen_type != "audiobook":
+                self.settings.remember_music_format()
             if apply_defaults:
                 apply_audiobook_output_defaults(self.settings)
                 if self.album.tracks and apply_audiobook_album_defaults(self.album):

@@ -100,6 +100,26 @@ def test_missing_settings_default_audiobook_folder(tmp_path: Path):
     assert loaded.resolved_output_dir() == default_audiobook_dir()
 
 
+def test_music_format_is_remembered_across_audiobook_mode(tmp_path: Path):
+    settings = Settings(format="mp3", opus_bitrate=160, disc_type="music")
+    settings.remember_music_format()
+    settings.disc_type = "audiobook"
+    settings.format = "opus"
+    settings.opus_bitrate = 48
+    settings.restore_music_format()
+    assert settings.format == "mp3"
+    assert settings.opus_bitrate == 160
+    path = tmp_path / "settings.json"
+    settings.disc_type = "audiobook"
+    settings.format = "opus"
+    settings.opus_bitrate = 48
+    save_settings(settings, path)
+    loaded = load_settings(path)
+    assert loaded.music_format == "mp3"
+    loaded.restore_music_format()
+    assert loaded.format == "mp3"
+
+
 def test_legacy_default_pattern_stays_music(tmp_path: Path):
     path = tmp_path / "settings.json"
     path.write_text(

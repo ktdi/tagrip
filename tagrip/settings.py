@@ -55,10 +55,12 @@ class Settings:
     disc_type: str = "music"
     filename_pattern: str = MUSIC_PATTERN
     format: str = "flac"
+    music_format: str = "flac"
     flac_compression: int = 5
     mp3_quality: int = 2
     vorbis_quality: int = 6
     opus_bitrate: int = 160
+    music_opus_bitrate: int = 160
     device: str = ""
     vision_url: str = "http://ai.local:8080/v1"
     vision_model: str = ""
@@ -107,6 +109,17 @@ class Settings:
     def effective_rip_mode(self) -> str:
         return normalize_rip_mode(self.rip_mode)
 
+    def remember_music_format(self) -> None:
+        """Keep the music/custom format so leaving Audiobook mode can restore it."""
+        if self.disc_type == "audiobook":
+            return
+        self.music_format = self.format or "flac"
+        self.music_opus_bitrate = int(self.opus_bitrate or 160)
+
+    def restore_music_format(self) -> None:
+        self.format = self.music_format or "flac"
+        self.opus_bitrate = int(self.music_opus_bitrate or 160)
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -132,6 +145,12 @@ class Settings:
             settings.rip_mode = default_rip_mode(settings.disc_type)
         else:
             settings.rip_mode = normalize_rip_mode(settings.rip_mode)
+        if "music_format" not in data:
+            settings.music_format = settings.format if settings.disc_type != "audiobook" else "flac"
+        if "music_opus_bitrate" not in data:
+            settings.music_opus_bitrate = (
+                settings.opus_bitrate if settings.disc_type != "audiobook" else 160
+            )
         return settings
 
 
