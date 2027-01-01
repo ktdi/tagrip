@@ -65,3 +65,9 @@ def test_fast_pipeline_rip_writes_tagged_tracks(tmp_path: Path):
     assert len(result.written) == 2
     assert all(path.exists() for path in result.written)
     assert any("x" in message and "Reading track" in message for message in messages)
+
+
+def test_balanced_uses_lighter_checking():
+    cmd = cdparanoia_command("/dev/sr0", 1, "t.wav", "balanced")
+    assert "-Y" in cmd and "-Z" not in cmd
+    assert normalize_rip_mode("Balanced") == "balanced"

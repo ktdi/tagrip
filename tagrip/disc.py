@@ -24,7 +24,7 @@ from .rip_modes import cdparanoia_command, format_rip_speed, reading_progress_me
 ProgressCallback = Callable[[float, str], None]
 StatusCallback = Callable[[str], None]
 
-READ_ATTEMPT_TIMEOUT = 8.0
+READ_ATTEMPT_TIMEOUT = 30.0
 CDTEXT_TIMEOUT = 6.0
 RETRY_ATTEMPTS = 12
 RETRY_DELAY = 1.0
@@ -392,6 +392,8 @@ class RealDrive:
         start_sector = None
         frac = 0.0
         damaged = False
+        reported_at = 0.0
+        reported_damage = False
         length_sectors = max(1, int(round(duration_seconds * 75))) if duration_seconds else 0
         started = time.monotonic()
         assert proc.stderr is not None
@@ -413,7 +415,11 @@ class RealDrive:
                         start_sector = sector
                     if length_sectors:
                         frac = min(0.99, (sector - start_sector) / length_sectors)
-                if progress:
+                # Damaged spots print thousands of lines a second; redrawing
+                # the window for each one freezes it.
+                now = time.monotonic()
+                if progress and (now - reported_at >= 0.25 or damaged != reported_damage):
+                    reported_at, reported_damage = now, damaged
                     elapsed = max(0.001, time.monotonic() - started)
                     speed = format_rip_speed(frac * duration_seconds, elapsed)
                     message = reading_progress_message(track_number, speed)

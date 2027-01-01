@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import subprocess
+import os
+import tempfile
 import threading
 from copy import deepcopy
 from pathlib import Path
@@ -16,6 +18,8 @@ gi.require_version("GdkPixbuf", "2.0")
 
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk
 
+from ..photo_tags import apply_tags, choose_backend, read_photo
+from ..camera import Camera, save_frame
 from ..disc import DriveError, RealDrive, default_device, get_drive, read_toc_resilient
 from ..encode import available_formats
 from ..fake_disc import fake_album, fake_matches, fake_toc
@@ -204,6 +208,15 @@ class TagRipWindow(Adw.ApplicationWindow):
         menu.append("Open folder…", "win.open-folder")
         open_btn.set_menu_model(menu)
         header.pack_start(open_btn)
+
+        photo_btn = Gtk.Button(label="Tags from photo")
+        photo_btn.connect("clicked", lambda *_: self.choose_tag_photo())
+        header.pack_start(photo_btn)
+
+        camera_btn = Gtk.Button(icon_name="camera-photo-symbolic")
+        camera_btn.set_tooltip_text("Take a photo for tags")
+        camera_btn.connect("clicked", lambda *_: self.take_tag_photo())
+        header.pack_start(camera_btn)
 
         self.undo_button = Gtk.Button(label="Undo")
         self.undo_button.set_tooltip_text("Undo (Ctrl+Z)")
@@ -453,7 +466,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         row.append(Gtk.Label(label="Rip"))
         self.rip_mode_dropdown = Gtk.DropDown.new_from_strings([RIP_MODE_LABELS[key] for key in RIP_MODES])
         self.rip_mode_dropdown.set_selected(
-            next((i for i, key in enumerate(RIP_MODES) if key == self.settings.effective_rip_mode()), 1)
+            next((i for i, key in enumerate(RIP_MODES) if key == self.settings.effective_rip_mode()), RIP_MODES.index("secure"))
         )
         self.rip_mode_dropdown.connect("notify::selected", lambda *_: self._on_rip_mode_changed())
         row.append(self.rip_mode_dropdown)
@@ -752,7 +765,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.settings.rip_mode = mode
         if hasattr(self, "rip_mode_dropdown"):
             self._updating = True
-            self.rip_mode_dropdown.set_selected(next((i for i, key in enumerate(RIP_MODES) if key == mode), 1))
+            self.rip_mode_dropdown.set_selected(next((i for i, key in enumerate(RIP_MODES) if key == mode), RIP_MODES.index("secure")))
             self._updating = False
 
     def _restore_session_output(self) -> None:
@@ -1420,6 +1433,116 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.set_album(album)
         self.toast(f"Opened {len(album.tracks)} files")
 
+    def choose_tag_photo(self) -> None:
+        if not self.album.tracks:
+            self.toast("Load a disc or open files first")
+            return
+        dialog = Gtk.FileDialog(title="Choose a photo of the track list")
+        dialog.open(self, None, self._on_tag_photo)
+
+    def _on_tag_photo(self, dialog, result) -> None:
+        try:
+            path = dialog.open_finish(result).get_path()
+        except GLib.Error:
+            return
+        if path:
+            self._read_tag_photo(path)
+
+    def take_tag_photo(self) -> None:
+        if not self.album.tracks:
+            self.toast("Load a disc or open files first")
+            return
+        try:
+            camera = Camera()
+        except Exception as exc:
+            self.toast(f"Camera unavailable: {exc}")
+            return
+        picture = Gtk.Picture()
+        picture.set_size_request(640, 480)
+        capture = Gtk.Button(label="Capture", halign=Gtk.Align.CENTER, sensitive=False)
+        capture.add_css_class("suggested-action")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.append(Adw.HeaderBar())
+        box.append(picture)
+        box.append(capture)
+        capture.set_margin_bottom(12)
+        dialog = Adw.Dialog(title="Take a photo of the track list")
+        dialog.set_child(box)
+        latest = []
+        alive = [True]
+
+        def update():
+            if not alive[0]:
+                return False
+            error = camera.error()
+            if error:
+                self.toast(f"Camera error: {error}")
+                dialog.close()
+                return False
+            frame = camera.frame()
+            if frame:
+                width, height, stride, data = frame
+                latest[:] = [frame]
+                picture.set_paintable(Gdk.MemoryTexture.new(
+                    width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(data), stride))
+                capture.set_sensitive(True)
+            return True
+
+        def take(*_):
+            handle, path = tempfile.mkstemp(suffix=".jpg", prefix="tagrip-photo-")
+            os.close(handle)
+            save_frame(latest[0], path)
+            dialog.close()
+            self._read_tag_photo(path, delete=True)
+
+        def closed(*_):
+            alive[0] = False
+            camera.close()
+
+        capture.connect("clicked", take)
+        dialog.connect("closed", closed)
+        GLib.timeout_add(66, update)
+        dialog.present(self)
+
+    def _read_tag_photo(self, path: str, delete: bool = False) -> None:
+        album = self.album
+        url, model, key = choose_backend(self.settings)
+        self.progress.set_visible(True)
+        self.progress.set_fraction(0)
+        self.progress.set_text("Reading photo… this can take a few minutes")
+
+        def worker():
+            try:
+                data = read_photo(path, url, model, key)
+                GLib.idle_add(self._photo_read, album, data, "")
+            except Exception as exc:
+                GLib.idle_add(self._photo_read, album, None, str(exc))
+            finally:
+                if delete:
+                    Path(path).unlink(missing_ok=True)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _photo_read(self, album, data, error: str) -> None:
+        if not self.rip_job and not self._loading:
+            self.progress.set_visible(False)
+        if album is not self.album:
+            self.toast("Disc changed, photo tags not applied")
+            return
+        if error:
+            dialog = Adw.AlertDialog(heading="Could not read the photo", body=error)
+            dialog.add_response("ok", "OK")
+            dialog.present(self)
+            return
+        found = []
+
+        def mutate():
+            found.append(apply_tags(self.album, data))
+            self._show_album(self.album)
+
+        self.record_action("Tags from photo", mutate)
+        self.toast(f"Filled {found[0]} of {len(self.album.tracks)} titles. Check them; Undo is available.")
+
     def choose_cover(self) -> None:
         dialog = Gtk.FileDialog(title="Choose cover image")
         dialog.open(self, None, self._on_cover_opened)
@@ -1590,7 +1713,7 @@ class TagRipWindow(Adw.ApplicationWindow):
 
         rip_mode_row = Adw.ComboRow(title="Default rip mode")
         rip_mode_row.set_model(Gtk.StringList.new([RIP_MODE_LABELS[key] for key in RIP_MODES]))
-        rip_mode_row.set_selected(next((i for i, key in enumerate(RIP_MODES) if key == self.settings.effective_rip_mode()), 1))
+        rip_mode_row.set_selected(next((i for i, key in enumerate(RIP_MODES) if key == self.settings.effective_rip_mode()), RIP_MODES.index("secure")))
         group.add(rip_mode_row)
 
         overwrite = Adw.SwitchRow(title="Overwrite existing files")
@@ -1612,6 +1735,18 @@ class TagRipWindow(Adw.ApplicationWindow):
         auto_lookup = Adw.SwitchRow(title="Look up metadata automatically when loading a disc")
         auto_lookup.set_active(self.settings.auto_lookup)
         device_group.add(auto_lookup)
+        vision_url_row = Adw.EntryRow(title="Vision server URL (for photo tags)")
+        vision_url_row.set_text(self.settings.vision_url)
+        device_group.add(vision_url_row)
+        vision_model_row = Adw.EntryRow(title="Vision model name")
+        vision_model_row.set_text(self.settings.vision_model)
+        device_group.add(vision_model_row)
+        gemini_key_row = Adw.PasswordEntryRow(title="Gemini API key (blank = use local server)")
+        gemini_key_row.set_text(self.settings.gemini_api_key)
+        device_group.add(gemini_key_row)
+        gemini_model_row = Adw.EntryRow(title="Gemini model")
+        gemini_model_row.set_text(self.settings.gemini_model)
+        device_group.add(gemini_model_row)
         page.add(device_group)
 
         quality = Adw.PreferencesGroup(title="Encoding")
@@ -1644,6 +1779,10 @@ class TagRipWindow(Adw.ApplicationWindow):
             self.settings.overwrite = overwrite.get_active()
             self.settings.eject_after_rip = eject.get_active()
             self.settings.device = device_row.get_text().strip()
+            self.settings.vision_url = vision_url_row.get_text().strip()
+            self.settings.vision_model = vision_model_row.get_text().strip()
+            self.settings.gemini_api_key = gemini_key_row.get_text().strip()
+            self.settings.gemini_model = gemini_model_row.get_text().strip() or "gemini-3.8-flash"
             self.settings.contact_email = email_row.get_text().strip() or "tagrip@localhost"
             self.settings.auto_lookup = auto_lookup.get_active()
             self.settings.flac_compression = int(flac_row.get_value())

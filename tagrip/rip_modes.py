@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-RIP_MODES = ("fast", "secure")
+RIP_MODES = ("fast", "balanced", "secure")
 RIP_MODE_LABELS = {
     "fast": "Fast",
+    "balanced": "Balanced",
     "secure": "Secure",
 }
 
@@ -35,6 +36,8 @@ def cdparanoia_command(
     cmd = ["cdparanoia", "-d", device, "-e"]
     if normalize_rip_mode(mode) == "fast":
         cmd.append("-Z")
+    elif normalize_rip_mode(mode) == "balanced":
+        cmd.append("-Y")  # lighter checking than full paranoia
     cmd.extend([str(int(track_number)), str(dest_wav)])
     return cmd
 

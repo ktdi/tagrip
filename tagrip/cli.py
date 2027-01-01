@@ -31,7 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
     rip.add_argument("--format", choices=["flac", "mp3", "ogg", "opus"], default="")
     rip.add_argument("--output", default="")
     rip.add_argument("--lookup", action="store_true", help="Look up metadata online before ripping")
-    rip.add_argument("--rip-mode", choices=["fast", "secure"], default="", help="Fast or Secure ripping")
+    rip.add_argument("--rip-mode", choices=["fast", "balanced", "secure"], default="", help="Fast, Balanced or Secure ripping")
 
     tag = sub.add_parser("tag", help="Re-save tags in a folder of audio files")
     tag.add_argument("folder")
