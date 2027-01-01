@@ -167,3 +167,33 @@ tagrip/rip_modes.py Fast/Secure cdparanoia commands and speed text
 tests/            unit tests with fixtures
 scripts/install.sh
 ```
+
+## Notifications
+
+TagRip can send a push notification through [ntfy](https://ntfy.sh) when a rip ends, from both the app and the command line:
+
+- `The CD has finished ripping`
+- `The CD finished ripping with read errors` (check the tracks marked **Check audio** in the app)
+- `The CD rip failed`
+
+Cancelled rips send nothing. Messages do not include album or track names.
+
+### Setup
+
+Notifications are off until you create a topic:
+
+```
+mkdir -p ~/.config/tagrip
+echo "tagrip-$(openssl rand -hex 8)" > ~/.config/tagrip/ntfy-topic
+cat ~/.config/tagrip/ntfy-topic
+```
+
+In the ntfy app, tap **+** and subscribe to the topic that was printed. Keep it private: anyone who knows it can read the messages.
+
+To send a test:
+
+```
+curl -d "test" "https://ntfy.sh/$(cat ~/.config/tagrip/ntfy-topic)"
+```
+
+To turn notifications off, delete `~/.config/tagrip/ntfy-topic`.
