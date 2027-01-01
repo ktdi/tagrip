@@ -6,10 +6,13 @@ import base64
 import io
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 
 from PIL import Image, ImageOps
+
+from .helpers import title_case
 
 PROMPT = (
     "This photo shows a music album's cover, back cover or track list. "
@@ -75,7 +78,13 @@ def apply_tags(album, data: dict) -> int:
     """Copy non-empty values into the album. Returns how many titles were set."""
 
     def text(source, key):
-        return str(source.get(key) or "").strip()
+        value = str(source.get(key) or "").strip()
+        if value.isupper():  # printed in capitals; mixed case is left as read
+            value = title_case(value.lower())
+            # title_case also capitalises after apostrophes: Don'T -> Don't
+            value = re.sub(r"(?<=\w)(['’])(S|T|M|D|Ll|Re|Ve)\b",
+                           lambda m: m[1] + m[2].lower(), value)
+        return value
 
     old_artist = album.album_artist
     for key in ("album", "album_artist", "year", "genre"):

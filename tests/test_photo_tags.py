@@ -24,3 +24,11 @@ def test_gemini_key_selects_gemini(monkeypatch, tmp_path):
     target = tmp_path / "settings.json"
     save_settings(settings, target)
     assert target.stat().st_mode & 0o777 == 0o600
+
+
+def test_all_caps_becomes_title_case():
+    album = Album(tracks=[Track(1), Track(2)])
+    apply_tags(album, {"album": "THE END OF THE ROAD", "tracks": [
+        {"number": 1, "title": "DON'T STOP"}, {"number": 2, "title": "iPhone Blues"}]})
+    assert album.album == "The End of the Road"
+    assert [t.title for t in album.tracks] == ["Don't Stop", "iPhone Blues"]
