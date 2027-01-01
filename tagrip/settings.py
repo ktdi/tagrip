@@ -60,6 +60,8 @@ class Settings:
     vorbis_quality: int = 6
     opus_bitrate: int = 160
     device: str = ""
+    vision_url: str = "http://ai.local:8080/v1"
+    vision_model: str = ""
     contact_email: str = "tagrip@localhost"
     auto_lookup: bool = False
     eject_after_rip: bool = False

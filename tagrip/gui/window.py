@@ -16,6 +16,7 @@ gi.require_version("GdkPixbuf", "2.0")
 
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk
 
+from ..photo_tags import apply_tags, read_photo
 from ..disc import DriveError, RealDrive, default_device, get_drive, read_toc_resilient
 from ..encode import available_formats
 from ..fake_disc import fake_album, fake_matches, fake_toc
@@ -204,6 +205,10 @@ class TagRipWindow(Adw.ApplicationWindow):
         menu.append("Open folder…", "win.open-folder")
         open_btn.set_menu_model(menu)
         header.pack_start(open_btn)
+
+        photo_btn = Gtk.Button(label="Tags from photo")
+        photo_btn.connect("clicked", lambda *_: self.choose_tag_photo())
+        header.pack_start(photo_btn)
 
         self.undo_button = Gtk.Button(label="Undo")
         self.undo_button.set_tooltip_text("Undo (Ctrl+Z)")
@@ -1420,6 +1425,51 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.set_album(album)
         self.toast(f"Opened {len(album.tracks)} files")
 
+    def choose_tag_photo(self) -> None:
+        if not self.album.tracks:
+            self.toast("Load a disc or open files first")
+            return
+        dialog = Gtk.FileDialog(title="Choose a photo of the track list")
+        dialog.open(self, None, self._on_tag_photo)
+
+    def _on_tag_photo(self, dialog, result) -> None:
+        try:
+            path = dialog.open_finish(result).get_path()
+        except GLib.Error:
+            return
+        if not path:
+            return
+        album = self.album
+        url, model = self.settings.vision_url, self.settings.vision_model
+        self.toast("Reading photo… this can take a minute")
+
+        def worker():
+            try:
+                data = read_photo(path, url, model)
+                GLib.idle_add(self._photo_read, album, data, "")
+            except Exception as exc:
+                GLib.idle_add(self._photo_read, album, None, str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _photo_read(self, album, data, error: str) -> None:
+        if album is not self.album:
+            self.toast("Disc changed, photo tags not applied")
+            return
+        if error:
+            dialog = Adw.AlertDialog(heading="Could not read the photo", body=error)
+            dialog.add_response("ok", "OK")
+            dialog.present(self)
+            return
+        found = []
+
+        def mutate():
+            found.append(apply_tags(self.album, data))
+            self._show_album(self.album)
+
+        self.record_action("Tags from photo", mutate)
+        self.toast(f"Filled {found[0]} of {len(self.album.tracks)} titles. Check them; Undo is available.")
+
     def choose_cover(self) -> None:
         dialog = Gtk.FileDialog(title="Choose cover image")
         dialog.open(self, None, self._on_cover_opened)
@@ -1612,6 +1662,12 @@ class TagRipWindow(Adw.ApplicationWindow):
         auto_lookup = Adw.SwitchRow(title="Look up metadata automatically when loading a disc")
         auto_lookup.set_active(self.settings.auto_lookup)
         device_group.add(auto_lookup)
+        vision_url_row = Adw.EntryRow(title="Vision server URL (for photo tags)")
+        vision_url_row.set_text(self.settings.vision_url)
+        device_group.add(vision_url_row)
+        vision_model_row = Adw.EntryRow(title="Vision model name")
+        vision_model_row.set_text(self.settings.vision_model)
+        device_group.add(vision_model_row)
         page.add(device_group)
 
         quality = Adw.PreferencesGroup(title="Encoding")
@@ -1644,6 +1700,8 @@ class TagRipWindow(Adw.ApplicationWindow):
             self.settings.overwrite = overwrite.get_active()
             self.settings.eject_after_rip = eject.get_active()
             self.settings.device = device_row.get_text().strip()
+            self.settings.vision_url = vision_url_row.get_text().strip()
+            self.settings.vision_model = vision_model_row.get_text().strip()
             self.settings.contact_email = email_row.get_text().strip() or "tagrip@localhost"
             self.settings.auto_lookup = auto_lookup.get_active()
             self.settings.flac_compression = int(flac_row.get_value())
