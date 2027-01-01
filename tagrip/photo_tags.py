@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
 import urllib.error
 import urllib.request
 
@@ -28,7 +29,18 @@ def parse_reply(text: str) -> dict:
     return data
 
 
-def read_photo(path: str, url: str, model: str = "") -> dict:
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+
+
+def choose_backend(settings) -> tuple[str, str, str]:
+    """Return (url, model, api_key). A Gemini key takes over from the local server."""
+    key = settings.gemini_api_key or os.environ.get("GEMINI_API_KEY", "")
+    if key:
+        return GEMINI_URL, settings.gemini_model, key
+    return settings.vision_url, settings.vision_model, ""
+
+
+def read_photo(path: str, url: str, model: str = "", api_key: str = "") -> dict:
     image = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
     image.thumbnail((1600, 1600))
     buffer = io.BytesIO()
@@ -43,10 +55,13 @@ def read_photo(path: str, url: str, model: str = "") -> dict:
     }
     if model:
         body["model"] = model
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     request = urllib.request.Request(
         url.rstrip("/") + "/chat/completions",
         data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"},
+        headers=headers,
     )
     try:
         with urllib.request.urlopen(request, timeout=300) as response:

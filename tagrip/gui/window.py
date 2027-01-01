@@ -16,7 +16,7 @@ gi.require_version("GdkPixbuf", "2.0")
 
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk
 
-from ..photo_tags import apply_tags, read_photo
+from ..photo_tags import apply_tags, choose_backend, read_photo
 from ..disc import DriveError, RealDrive, default_device, get_drive, read_toc_resilient
 from ..encode import available_formats
 from ..fake_disc import fake_album, fake_matches, fake_toc
@@ -1440,12 +1440,14 @@ class TagRipWindow(Adw.ApplicationWindow):
         if not path:
             return
         album = self.album
-        url, model = self.settings.vision_url, self.settings.vision_model
-        self.toast("Reading photo… this can take a minute")
+        url, model, key = choose_backend(self.settings)
+        self.progress.set_visible(True)
+        self.progress.set_fraction(0)
+        self.progress.set_text("Reading photo… this can take a few minutes")
 
         def worker():
             try:
-                data = read_photo(path, url, model)
+                data = read_photo(path, url, model, key)
                 GLib.idle_add(self._photo_read, album, data, "")
             except Exception as exc:
                 GLib.idle_add(self._photo_read, album, None, str(exc))
@@ -1453,6 +1455,8 @@ class TagRipWindow(Adw.ApplicationWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     def _photo_read(self, album, data, error: str) -> None:
+        if not self.rip_job and not self._loading:
+            self.progress.set_visible(False)
         if album is not self.album:
             self.toast("Disc changed, photo tags not applied")
             return
@@ -1668,6 +1672,12 @@ class TagRipWindow(Adw.ApplicationWindow):
         vision_model_row = Adw.EntryRow(title="Vision model name")
         vision_model_row.set_text(self.settings.vision_model)
         device_group.add(vision_model_row)
+        gemini_key_row = Adw.PasswordEntryRow(title="Gemini API key (blank = use local server)")
+        gemini_key_row.set_text(self.settings.gemini_api_key)
+        device_group.add(gemini_key_row)
+        gemini_model_row = Adw.EntryRow(title="Gemini model")
+        gemini_model_row.set_text(self.settings.gemini_model)
+        device_group.add(gemini_model_row)
         page.add(device_group)
 
         quality = Adw.PreferencesGroup(title="Encoding")
@@ -1702,6 +1712,8 @@ class TagRipWindow(Adw.ApplicationWindow):
             self.settings.device = device_row.get_text().strip()
             self.settings.vision_url = vision_url_row.get_text().strip()
             self.settings.vision_model = vision_model_row.get_text().strip()
+            self.settings.gemini_api_key = gemini_key_row.get_text().strip()
+            self.settings.gemini_model = gemini_model_row.get_text().strip() or "gemini-3.8-flash"
             self.settings.contact_email = email_row.get_text().strip() or "tagrip@localhost"
             self.settings.auto_lookup = auto_lookup.get_active()
             self.settings.flac_compression = int(flac_row.get_value())

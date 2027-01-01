@@ -62,6 +62,8 @@ class Settings:
     device: str = ""
     vision_url: str = "http://ai.local:8080/v1"
     vision_model: str = ""
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.8-flash"
     contact_email: str = "tagrip@localhost"
     auto_lookup: bool = False
     eject_after_rip: bool = False
@@ -153,4 +155,6 @@ def load_settings(path: Path | None = None) -> Settings:
 def save_settings(settings: Settings, path: Path | None = None) -> None:
     target = path or settings_path()
     target.parent.mkdir(parents=True, exist_ok=True)
+    target.touch(mode=0o600, exist_ok=True)
+    target.chmod(0o600)  # the file can hold an API key
     target.write_text(json.dumps(settings.to_dict(), indent=2) + "\n", encoding="utf-8")

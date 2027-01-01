@@ -1,5 +1,6 @@
 from tagrip.models import Album, Track
-from tagrip.photo_tags import apply_tags, parse_reply
+from tagrip.photo_tags import GEMINI_URL, apply_tags, choose_backend, parse_reply
+from tagrip.settings import Settings, save_settings
 
 
 def test_apply_photo_tags_keeps_unknown_values():
@@ -12,3 +13,14 @@ def test_apply_photo_tags_keeps_unknown_values():
     assert (album.album, album.year) == ("A", "1999")
     assert [t.title for t in album.tracks] == ["One", "Keep"]
     assert album.tracks[1].artist == "B"
+
+
+def test_gemini_key_selects_gemini(monkeypatch, tmp_path):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    settings = Settings(vision_model="local")
+    assert choose_backend(settings)[1:] == ("local", "")
+    settings.gemini_api_key = "test-key"
+    assert choose_backend(settings) == (GEMINI_URL, "gemini-3.8-flash", "test-key")
+    target = tmp_path / "settings.json"
+    save_settings(settings, target)
+    assert target.stat().st_mode & 0o777 == 0o600
