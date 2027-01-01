@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .disc import default_device, get_drive, read_toc_resilient
+from .disc import get_drive, read_toc_resilient, resolve_device
 from .fake_disc import fake_album, fake_toc
 from .helpers import apply_title_case
 from .metadata import apply_match, lookup_disc
@@ -84,7 +84,9 @@ def cmd_lookup(args, settings) -> int:
             _print_toc(toc, album)
         return 0
     drive = get_drive(False)
-    device = args.device or default_device(settings.device)
+    device, warning = _cli_device(args, settings)
+    if warning:
+        print(warning, file=sys.stderr)
     toc = read_toc_resilient(drive, device)
     album = toc.to_album()
     _print_toc(toc, album)
@@ -114,7 +116,9 @@ def cmd_rip(args, settings) -> int:
         device = drive.list_devices()[0]
     else:
         drive = get_drive(False)
-        device = args.device or default_device(settings.device)
+        device, warning = _cli_device(args, settings)
+        if warning:
+            print(warning, file=sys.stderr)
         toc = read_toc_resilient(drive, device)
         album = toc.to_album()
         if want_lookup:
@@ -127,18 +131,53 @@ def cmd_rip(args, settings) -> int:
         print(f"[{index}/{total}] {int(frac * 100):3d}%  {message}")
 
     result = job.run(progress)
+    notice = None
     if not result.cancelled:
         from . import notify
-        notify.send("The CD rip failed" if result.error else "The CD finished ripping with read errors" if job.damaged else "The CD has finished ripping")
+
+        damaged = bool(getattr(job, "damaged", None))
+        failed = list(getattr(result, "failed", None) or [])
+        if failed or result.error:
+            message = "The CD rip failed"
+        elif damaged:
+            message = "The CD finished ripping with read errors"
+        else:
+            message = "The CD has finished ripping"
+        notice = notify.send_soon(message)
     if result.cancelled:
         print("Cancelled.")
+        _finish_notice(notice)
         return 2
+    if result.failed:
+        print(
+            f"Rip finished with {len(result.failed)} failed track"
+            + ("s" if len(result.failed) != 1 else ""),
+            file=sys.stderr,
+        )
+        print(result.error or "\n".join(result.failed), file=sys.stderr)
+        for path in result.written:
+            print(path)
+        _finish_notice(notice)
+        return 1
     if result.error:
         print(result.error, file=sys.stderr)
+        _finish_notice(notice)
         return 1
     for path in result.written:
         print(path)
+    _finish_notice(notice)
     return 0
+
+
+def _cli_device(args, settings) -> tuple[str, str]:
+    if args.device:
+        return args.device, ""
+    return resolve_device(settings.device)
+
+
+def _finish_notice(notice) -> None:
+    if notice is not None:
+        notice.join(2)
 
 
 def cmd_tag(args) -> int:
