@@ -24,7 +24,7 @@ from .rip_modes import cdparanoia_command, format_rip_speed, reading_progress_me
 ProgressCallback = Callable[[float, str], None]
 StatusCallback = Callable[[str], None]
 
-READ_ATTEMPT_TIMEOUT = 8.0
+READ_ATTEMPT_TIMEOUT = 30.0
 CDTEXT_TIMEOUT = 6.0
 RETRY_ATTEMPTS = 12
 RETRY_DELAY = 1.0
