@@ -1652,6 +1652,7 @@ class TagRipWindow(Adw.ApplicationWindow):
             self.toast("Cancelling…")
 
     def _rip_finished(self, result) -> None:
+        damaged = bool(self.rip_job and self.rip_job.damaged)
         self.rip_job = None
         self.cancel_button.set_visible(False)
         self.rip_button.set_sensitive(True)
@@ -1660,6 +1661,9 @@ class TagRipWindow(Adw.ApplicationWindow):
             self.progress.set_text("Cancelled")
             self.toast("Rip cancelled")
             return
+        message = "The CD rip failed" if result.error else "The CD finished ripping with read errors" if damaged else "The CD has finished ripping"
+        from .. import notify
+        threading.Thread(target=notify.send, args=(message,), daemon=True).start()
         if result.error:
             self.progress.set_text("Failed")
             self.toast(result.error)

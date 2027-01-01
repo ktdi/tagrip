@@ -127,6 +127,9 @@ def cmd_rip(args, settings) -> int:
         print(f"[{index}/{total}] {int(frac * 100):3d}%  {message}")
 
     result = job.run(progress)
+    if not result.cancelled:
+        from . import notify
+        notify.send("The CD rip failed" if result.error else "The CD finished ripping with read errors" if job.damaged else "The CD has finished ripping")
     if result.cancelled:
         print("Cancelled.")
         return 2
