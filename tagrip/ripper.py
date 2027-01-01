@@ -5,7 +5,7 @@ from __future__ import annotations
 import tempfile
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -25,6 +25,8 @@ class RipResult:
     written: list[Path]
     cancelled: bool = False
     error: str = ""
+    failed: list[str] = field(default_factory=list)
+    skipped: list[Path] = field(default_factory=list)
 
 
 @dataclass
@@ -52,6 +54,7 @@ class RipJob:
         self.cancel_event = threading.Event()
         self.damaged: set[int] = set()
         self.failed: list[str] = []
+        self.skipped: list[Path] = []
 
     def cancel(self) -> None:
         self.cancel_event.set()
@@ -77,14 +80,19 @@ class RipJob:
                 else:
                     written = self._run_sequential(tracks, tmp_dir, base, total, progress)
             if self.cancel_event.is_set():
-                return RipResult(written=written, cancelled=True)
+                return RipResult(written=written, cancelled=True, failed=list(self.failed), skipped=list(self.skipped))
             if self.settings.eject_after_rip and not self.failed:
                 self.drive.eject(self.device)
-            return RipResult(written=written, error="\n".join(self.failed))
+            return RipResult(
+                written=written,
+                error="\n".join(self.failed),
+                failed=list(self.failed),
+                skipped=list(self.skipped),
+            )
         except Exception as exc:
             if self.cancel_event.is_set() or "cancelled" in str(exc).lower():
-                return RipResult(written=written, cancelled=True)
-            return RipResult(written=written, error=str(exc))
+                return RipResult(written=written, cancelled=True, failed=list(self.failed), skipped=list(self.skipped))
+            return RipResult(written=written, error=str(exc), failed=list(self.failed), skipped=list(self.skipped))
         finally:
             release = getattr(self.drive, "release", None)
             if callable(release):
@@ -102,9 +110,16 @@ class RipJob:
             track,
             self.fmt,
         )
-        if dest.exists() and not self.settings.overwrite:
-            raise DriveError(f"File already exists: {dest}")
         return dest
+
+    def _skip_existing(self, track: Track, dest: Path) -> bool:
+        """Leave an existing file in place. That skip counts as success."""
+        if dest.exists() and not self.settings.overwrite:
+            track.path = dest
+            track.status = "Exists"
+            self.skipped.append(dest)
+            return True
+        return False
 
     def _rip_one(
         self,
@@ -169,6 +184,9 @@ class RipJob:
             wav_path = tmp_dir / f"track{track.number:02d}.wav"
             try:
                 dest = self._destination(base, track)
+                if self._skip_existing(track, dest):
+                    written.append(dest)
+                    continue
                 self._rip_one(track, wav_path, index, total, progress)
             except DriveError as exc:
                 if self.cancel_event.is_set():
@@ -206,10 +224,21 @@ class RipJob:
                     wav_path = tmp_dir / f"track{track.number:02d}.wav"
                     try:
                         dest = self._destination(base, track)
+                        if self._skip_existing(track, dest):
+                            if encode_future is not None and pending is not None:
+                                written.append(encode_future.result())
+                                encode_future = None
+                                pending = None
+                            written.append(dest)
+                            continue
                         self._rip_one(track, wav_path, index, total, progress)
                     except DriveError as exc:
                         if self.cancel_event.is_set():
                             break
+                        if encode_future is not None and pending is not None:
+                            written.append(encode_future.result())
+                            encode_future = None
+                            pending = None
                         self._record_failure(track, exc)
                         continue
                     if self.cancel_event.is_set():
