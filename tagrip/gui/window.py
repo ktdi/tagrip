@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import subprocess
+import os
+import tempfile
 import threading
 from copy import deepcopy
 from pathlib import Path
@@ -17,6 +19,7 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk
 
 from ..photo_tags import apply_tags, choose_backend, read_photo
+from ..camera import Camera, save_frame
 from ..disc import DriveError, RealDrive, default_device, get_drive, read_toc_resilient
 from ..encode import available_formats
 from ..fake_disc import fake_album, fake_matches, fake_toc
@@ -209,6 +212,11 @@ class TagRipWindow(Adw.ApplicationWindow):
         photo_btn = Gtk.Button(label="Tags from photo")
         photo_btn.connect("clicked", lambda *_: self.choose_tag_photo())
         header.pack_start(photo_btn)
+
+        camera_btn = Gtk.Button(icon_name="camera-photo-symbolic")
+        camera_btn.set_tooltip_text("Take a photo for tags")
+        camera_btn.connect("clicked", lambda *_: self.take_tag_photo())
+        header.pack_start(camera_btn)
 
         self.undo_button = Gtk.Button(label="Undo")
         self.undo_button.set_tooltip_text("Undo (Ctrl+Z)")
@@ -1437,8 +1445,66 @@ class TagRipWindow(Adw.ApplicationWindow):
             path = dialog.open_finish(result).get_path()
         except GLib.Error:
             return
-        if not path:
+        if path:
+            self._read_tag_photo(path)
+
+    def take_tag_photo(self) -> None:
+        if not self.album.tracks:
+            self.toast("Load a disc or open files first")
             return
+        try:
+            camera = Camera()
+        except Exception as exc:
+            self.toast(f"Camera unavailable: {exc}")
+            return
+        picture = Gtk.Picture()
+        picture.set_size_request(640, 480)
+        capture = Gtk.Button(label="Capture", halign=Gtk.Align.CENTER, sensitive=False)
+        capture.add_css_class("suggested-action")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.append(Adw.HeaderBar())
+        box.append(picture)
+        box.append(capture)
+        capture.set_margin_bottom(12)
+        dialog = Adw.Dialog(title="Take a photo of the track list")
+        dialog.set_child(box)
+        latest = []
+        alive = [True]
+
+        def update():
+            if not alive[0]:
+                return False
+            error = camera.error()
+            if error:
+                self.toast(f"Camera error: {error}")
+                dialog.close()
+                return False
+            frame = camera.frame()
+            if frame:
+                width, height, stride, data = frame
+                latest[:] = [frame]
+                picture.set_paintable(Gdk.MemoryTexture.new(
+                    width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(data), stride))
+                capture.set_sensitive(True)
+            return True
+
+        def take(*_):
+            handle, path = tempfile.mkstemp(suffix=".jpg", prefix="tagrip-photo-")
+            os.close(handle)
+            save_frame(latest[0], path)
+            dialog.close()
+            self._read_tag_photo(path, delete=True)
+
+        def closed(*_):
+            alive[0] = False
+            camera.close()
+
+        capture.connect("clicked", take)
+        dialog.connect("closed", closed)
+        GLib.timeout_add(66, update)
+        dialog.present(self)
+
+    def _read_tag_photo(self, path: str, delete: bool = False) -> None:
         album = self.album
         url, model, key = choose_backend(self.settings)
         self.progress.set_visible(True)
@@ -1451,6 +1517,9 @@ class TagRipWindow(Adw.ApplicationWindow):
                 GLib.idle_add(self._photo_read, album, data, "")
             except Exception as exc:
                 GLib.idle_add(self._photo_read, album, None, str(exc))
+            finally:
+                if delete:
+                    Path(path).unlink(missing_ok=True)
 
         threading.Thread(target=worker, daemon=True).start()
 
