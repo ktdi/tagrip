@@ -458,7 +458,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         row.append(Gtk.Label(label="Rip"))
         self.rip_mode_dropdown = Gtk.DropDown.new_from_strings([RIP_MODE_LABELS[key] for key in RIP_MODES])
         self.rip_mode_dropdown.set_selected(
-            next((i for i, key in enumerate(RIP_MODES) if key == self.settings.effective_rip_mode()), 1)
+            next((i for i, key in enumerate(RIP_MODES) if key == self.settings.effective_rip_mode()), RIP_MODES.index("secure"))
         )
         self.rip_mode_dropdown.connect("notify::selected", lambda *_: self._on_rip_mode_changed())
         row.append(self.rip_mode_dropdown)
@@ -757,7 +757,7 @@ class TagRipWindow(Adw.ApplicationWindow):
         self.settings.rip_mode = mode
         if hasattr(self, "rip_mode_dropdown"):
             self._updating = True
-            self.rip_mode_dropdown.set_selected(next((i for i, key in enumerate(RIP_MODES) if key == mode), 1))
+            self.rip_mode_dropdown.set_selected(next((i for i, key in enumerate(RIP_MODES) if key == mode), RIP_MODES.index("secure")))
             self._updating = False
 
     def _restore_session_output(self) -> None:
@@ -1644,7 +1644,7 @@ class TagRipWindow(Adw.ApplicationWindow):
 
         rip_mode_row = Adw.ComboRow(title="Default rip mode")
         rip_mode_row.set_model(Gtk.StringList.new([RIP_MODE_LABELS[key] for key in RIP_MODES]))
-        rip_mode_row.set_selected(next((i for i, key in enumerate(RIP_MODES) if key == self.settings.effective_rip_mode()), 1))
+        rip_mode_row.set_selected(next((i for i, key in enumerate(RIP_MODES) if key == self.settings.effective_rip_mode()), RIP_MODES.index("secure")))
         group.add(rip_mode_row)
 
         overwrite = Adw.SwitchRow(title="Overwrite existing files")
