@@ -50,9 +50,14 @@ class RipJob:
         self.device = device
         self.fmt = (fmt or settings.format or "flac").lower()
         self.cancel_event = threading.Event()
+        self.damaged: set[int] = set()
+        self.failed: list[str] = []
 
     def cancel(self) -> None:
         self.cancel_event.set()
+        interrupt = getattr(self.drive, "interrupt", None)
+        if callable(interrupt):
+            interrupt()
 
     def run(self, progress: Optional[ProgressCallback] = None) -> RipResult:
         tracks = [t for t in self.album.tracks if t.selected]
@@ -73,9 +78,9 @@ class RipJob:
                     written = self._run_sequential(tracks, tmp_dir, base, total, progress)
             if self.cancel_event.is_set():
                 return RipResult(written=written, cancelled=True)
-            if self.settings.eject_after_rip:
+            if self.settings.eject_after_rip and not self.failed:
                 self.drive.eject(self.device)
-            return RipResult(written=written)
+            return RipResult(written=written, error="\n".join(self.failed))
         except Exception as exc:
             if self.cancel_event.is_set() or "cancelled" in str(exc).lower():
                 return RipResult(written=written, cancelled=True)
@@ -84,6 +89,10 @@ class RipJob:
             release = getattr(self.drive, "release", None)
             if callable(release):
                 release()
+
+    def _record_failure(self, track: Track, exc: Exception) -> None:
+        track.status = "Failed"
+        self.failed.append(f"Track {track.number}: {exc}")
 
     def _destination(self, base: Path, track: Track) -> Path:
         dest = output_path(
@@ -111,7 +120,7 @@ class RipJob:
                 progress(i, total, frac * 0.8, message)
 
         track.status = "Ripping"
-        self.drive.rip_track(
+        damaged = self.drive.rip_track(
             self.device,
             track.number,
             wav_path,
@@ -120,6 +129,8 @@ class RipJob:
             mode=self.settings.effective_rip_mode(),
             duration_seconds=track.duration_seconds,
         )
+        if damaged:
+            self.damaged.add(track.number)
 
     def _encode_and_tag(
         self,
@@ -135,7 +146,9 @@ class RipJob:
             progress(pending.index, total, 0.95, f"Tagging track {pending.track.number}")
         write_tags(pending.dest, self.album, pending.track)
         pending.track.path = pending.dest
-        pending.track.status = "Done"
+        pending.track.status = (
+            "Check audio" if pending.track.number in self.damaged else "Done"
+        )
         if progress:
             progress(pending.index, total, 1.0, f"Finished track {pending.track.number}")
         pending.wav_path.unlink(missing_ok=True)
@@ -153,9 +166,15 @@ class RipJob:
         for index, track in enumerate(tracks, start=1):
             if self.cancel_event.is_set():
                 return written
-            dest = self._destination(base, track)
             wav_path = tmp_dir / f"track{track.number:02d}.wav"
-            self._rip_one(track, wav_path, index, total, progress)
+            try:
+                dest = self._destination(base, track)
+                self._rip_one(track, wav_path, index, total, progress)
+            except DriveError as exc:
+                if self.cancel_event.is_set():
+                    return written
+                self._record_failure(track, exc)
+                continue
             if self.cancel_event.is_set():
                 return written
             written.append(
@@ -184,9 +203,15 @@ class RipJob:
                 for index, track in enumerate(tracks, start=1):
                     if self.cancel_event.is_set():
                         break
-                    dest = self._destination(base, track)
                     wav_path = tmp_dir / f"track{track.number:02d}.wav"
-                    self._rip_one(track, wav_path, index, total, progress)
+                    try:
+                        dest = self._destination(base, track)
+                        self._rip_one(track, wav_path, index, total, progress)
+                    except DriveError as exc:
+                        if self.cancel_event.is_set():
+                            break
+                        self._record_failure(track, exc)
+                        continue
                     if self.cancel_event.is_set():
                         break
                     if encode_future is not None and pending is not None:

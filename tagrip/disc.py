@@ -262,6 +262,12 @@ class RealDrive:
     def list_devices(self) -> list[str]:
         return discover_devices()
 
+    def interrupt(self) -> None:
+        """Stop the running child so Cancel does not wait for its next output."""
+        proc = self._active_proc
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+
     def release(self) -> None:
         """Drop any leftover child process that still holds the drive."""
         proc = self._active_proc
@@ -368,7 +374,7 @@ class RealDrive:
         cancel: Optional[threading.Event] = None,
         mode: str = "secure",
         duration_seconds: float = 0.0,
-    ) -> None:
+    ) -> bool:
         if not shutil.which("cdparanoia"):
             raise DriveError("cdparanoia is not installed. Install the cdparanoia package.")
         dest_wav.parent.mkdir(parents=True, exist_ok=True)
@@ -381,9 +387,11 @@ class RealDrive:
             text=True,
         )
         self._active_proc = proc
-        sector_re = re.compile(r"@\s*(\d+)")
+        # `cdparanoia -e` reports positions in 16-bit words, 1176 per sector.
+        event_re = re.compile(r"\[([a-z ]+)\] @ (\d+)")
         start_sector = None
-        last_sector = None
+        frac = 0.0
+        damaged = False
         length_sectors = max(1, int(round(duration_seconds * 75))) if duration_seconds else 0
         started = time.monotonic()
         assert proc.stderr is not None
@@ -392,24 +400,26 @@ class RealDrive:
                 if cancel and cancel.is_set():
                     _stop_process(proc)
                     raise DriveError("Rip cancelled.")
-                match = sector_re.search(line)
-                if match:
-                    sector = int(match.group(1))
+                if "scsi_read error" in line:
+                    damaged = True
+                match = event_re.search(line)
+                if not match:
+                    continue
+                kind, sector = match.group(1), int(match.group(2)) // 1176
+                if kind in ("skip", "transport error"):
+                    damaged = True
+                if kind == "wrote":
                     if start_sector is None:
                         start_sector = sector
-                    last_sector = sector
-                    if progress and start_sector is not None and last_sector is not None:
-                        span = max(1, last_sector - start_sector)
-                        if length_sectors:
-                            frac = min(0.99, span / length_sectors)
-                        else:
-                            # cdparanoia does not always report the end sector up front;
-                            # keep the UI moving with a bounded estimate.
-                            frac = min(0.95, span / (span + 2000))
-                        elapsed = max(0.001, time.monotonic() - started)
-                        audio_seconds = frac * duration_seconds if duration_seconds else span / 75
-                        speed = format_rip_speed(audio_seconds, elapsed)
-                        progress(frac, reading_progress_message(track_number, speed))
+                    if length_sectors:
+                        frac = min(0.99, (sector - start_sector) / length_sectors)
+                if progress:
+                    elapsed = max(0.001, time.monotonic() - started)
+                    speed = format_rip_speed(frac * duration_seconds, elapsed)
+                    message = reading_progress_message(track_number, speed)
+                    if damaged:
+                        message += " (read errors)"
+                    progress(frac, message)
             code = proc.wait()
         finally:
             _stop_process(proc)
@@ -422,9 +432,9 @@ class RealDrive:
             raise DriveError(f"cdparanoia failed while ripping track {track_number}.")
         if progress:
             elapsed = max(0.001, time.monotonic() - started)
-            audio_seconds = duration_seconds or ((last_sector or 0) - (start_sector or 0)) / 75
-            speed = format_rip_speed(audio_seconds, elapsed)
+            speed = format_rip_speed(duration_seconds, elapsed)
             progress(1.0, reading_progress_message(track_number, speed).replace("Reading", "Read", 1))
+        return damaged
 
     def eject(self, device: str) -> None:
         self.release()
@@ -646,10 +656,8 @@ def get_drive(fake: bool = False, toc: DiscTOC | None = None) -> DiscDrive:
 
 
 def default_device(settings_device: str = "") -> str:
-    if settings_device:
-        return settings_device
-    env = os.environ.get("TAGRIP_DEVICE")
-    if env:
-        return env
+    wanted = settings_device or os.environ.get("TAGRIP_DEVICE")
+    if wanted and Path(wanted).exists():
+        return wanted
     devices = discover_devices()
     return devices[0] if devices else "/dev/cdrom"
