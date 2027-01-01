@@ -1603,8 +1603,8 @@ class TagRipWindow(Adw.ApplicationWindow):
         page.add(group)
 
         device_group = Adw.PreferencesGroup(title="Drive and lookup")
-        device_row = Adw.EntryRow(title="CD device")
-        device_row.set_text(self.settings.device or default_device())
+        device_row = Adw.EntryRow(title="CD device (blank = auto)")
+        device_row.set_text(self.settings.device)
         device_group.add(device_row)
         email_row = Adw.EntryRow(title="Contact email for metadata services")
         email_row.set_text(self.settings.contact_email)
